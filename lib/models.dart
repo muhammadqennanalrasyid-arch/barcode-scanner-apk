@@ -5,6 +5,43 @@ import 'dart:math';
 /// Model data Scan (meniru aplikasi web ScanFlow / ADEK HARIANTO)
 /// ---------------------------------------------------------------------------
 
+/// Satu batas spasi (Opsi B, perintah 14): setelah item ke-[afterIndex]
+/// disisipkan [size] baris kosong, dan baris kosong pertama membawa
+/// [totalKg] = jumlah KG dari [size] data valid yang membentuk kelompok
+/// itu. Batas DICATAT saat scan berlangsung (lihat
+/// ScanSessionData.registerScanned), bukan dihitung ulang dari awal tiap
+/// export — jadi bila pengaturan jumlah data per kelompok diubah, batas
+/// lama tetap di posisi semula dan penghitungan baru mulai dari batas
+/// terakhir yang sudah terbentuk.
+class SpasiBreak {
+  const SpasiBreak({
+    required this.afterIndex,
+    required this.size,
+    required this.totalKg,
+  });
+
+  /// Indeks item (di session.items) yang menjadi akhir kelompok.
+  final int afterIndex;
+
+  /// Jumlah baris kosong yang disisipkan (= interval saat batas terbentuk).
+  final int size;
+
+  /// Jumlah KG dari data valid yang membentuk kelompok ini.
+  final double totalKg;
+
+  Map<String, dynamic> toJson() => {
+        'afterIndex': afterIndex,
+        'size': size,
+        'totalKg': totalKg,
+      };
+
+  factory SpasiBreak.fromJson(Map<String, dynamic> j) => SpasiBreak(
+        afterIndex: (j['afterIndex'] as num?)?.toInt() ?? 0,
+        size: (j['size'] as num?)?.toInt() ?? 0,
+        totalKg: (j['totalKg'] as num?)?.toDouble() ?? 0,
+      );
+}
+
 /// Satu baris data hasil upload Excel/CSV.
 class ScanItem {
   ScanItem({
@@ -67,7 +104,11 @@ class ScanSessionData {
     this.spasiInterval = 0,
     required this.sessionCode,
     DateTime? createdAt,
-  }) : createdAt = createdAt ?? DateTime.now();
+    List<SpasiBreak>? spasiBreaks,
+    this.spasiScannedSinceBreak = 0,
+    this.spasiPendingKg = 0,
+  })  : createdAt = createdAt ?? DateTime.now(),
+        spasiBreaks = spasiBreaks ?? [];
 
   final String fileName;
   final String primaryKey;
@@ -77,6 +118,44 @@ class ScanSessionData {
 
   /// Spasi: 0 = mati; N = sisipkan N baris kosong setiap N data valid.
   int spasiInterval;
+
+  /// Batas spasi yang sudah terbentuk saat scan berlangsung (Opsi B).
+  /// Diurutkan berdasarkan afterIndex saat export.
+  final List<SpasiBreak> spasiBreaks;
+
+  /// Jumlah data valid yang discan sejak batas terakhir terbentuk.
+  int spasiScannedSinceBreak;
+
+  /// Jumlah KG data valid sejak batas terakhir terbentuk.
+  double spasiPendingKg;
+
+  /// Catat satu data valid yang baru discan (item ke-[itemIndex] dengan
+  /// berat [kg]). Bila jumlah sejak batas terakhir mencapai
+  /// [spasiInterval], bentuk batas baru setelah item ini. Dipanggil HANYA
+  /// untuk scan baru (bukan duplikat). Bila interval diubah di tengah
+  /// jalan, ambang yang dipakai adalah interval TERBARU — batas lama
+  /// tetap tersimpan apa adanya (Opsi B).
+  void registerScanned(int itemIndex, double kg) {
+    if (spasiInterval <= 0) return;
+    spasiScannedSinceBreak++;
+    spasiPendingKg += kg;
+    if (spasiScannedSinceBreak >= spasiInterval) {
+      spasiBreaks.add(SpasiBreak(
+        afterIndex: itemIndex,
+        size: spasiInterval,
+        totalKg: spasiPendingKg,
+      ));
+      spasiScannedSinceBreak = 0;
+      spasiPendingKg = 0;
+    }
+  }
+
+  /// Hapus semua batas spasi + hitungan berjalan (dipakai saat Reset).
+  void resetSpasi() {
+    spasiBreaks.clear();
+    spasiScannedSinceBreak = 0;
+    spasiPendingKg = 0;
+  }
 
   /// Kode sesi 6 karakter (untuk Sesi Bersama).
   final String sessionCode;
@@ -105,6 +184,9 @@ class ScanSessionData {
         'columns': columns,
         'items': items.map((e) => e.toJson()).toList(),
         'spasiInterval': spasiInterval,
+        'spasiBreaks': spasiBreaks.map((e) => e.toJson()).toList(),
+        'spasiScannedSinceBreak': spasiScannedSinceBreak,
+        'spasiPendingKg': spasiPendingKg,
         'sessionCode': sessionCode,
         'createdAt': createdAt.toIso8601String(),
       };
@@ -118,6 +200,11 @@ class ScanSessionData {
           (j['items'] as List? ?? []).map((e) => ScanItem.fromJson(e as Map<String, dynamic>)),
         ),
         spasiInterval: (j['spasiInterval'] as num?)?.toInt() ?? 0,
+        spasiBreaks: List<SpasiBreak>.from(
+          (j['spasiBreaks'] as List? ?? []).map((e) => SpasiBreak.fromJson(e as Map<String, dynamic>)),
+        ),
+        spasiScannedSinceBreak: (j['spasiScannedSinceBreak'] as num?)?.toInt() ?? 0,
+        spasiPendingKg: (j['spasiPendingKg'] as num?)?.toDouble() ?? 0,
         sessionCode: (j['sessionCode'] ?? '').toString(),
         createdAt: DateTime.tryParse((j['createdAt'] ?? '').toString()) ?? DateTime.now(),
       );
@@ -227,6 +314,24 @@ List<GroupSummary> groupSummaries(ScanSessionData session) {
   }).toList();
 }
 
+/// Apakah satu kelompok target sudah klop (semua itemnya sudah discan)?
+/// Dipakai pemisah kelompok di export & daftar Hasil (perintah 3).
+bool isGroupComplete(ScanSessionData session, String group) {
+  final items = session.items.where((e) => targetGroupOf(e) == group).toList();
+  return items.isNotEmpty && items.every((e) => e.scanned);
+}
+
+/// Total KG per kelompok target (untuk baris pemisah ekspor).
+Map<String, double> weightPerTargetGroup(ScanSessionData session) {
+  final map = <String, double>{};
+  for (final item in session.items) {
+    final g = targetGroupOf(item);
+    final w = parseWeight(item.row['KG'] ?? item.row['kg'] ?? '');
+    map[g] = (map[g] ?? 0) + w;
+  }
+  return map;
+}
+
 /// Parse berat: "2.5", "2,5", " 3 " -> double. Gagal -> 0.
 double parseWeight(String raw) {
   final cleaned = raw.trim().replaceAll(',', '.').replaceAll(RegExp(r'[^0-9.\-]'), '');
@@ -261,13 +366,40 @@ ScanSessionData? sessionFromJson(String raw) {
 }
 
 /// ---------------------------------------------------------------------------
-/// Model data REJECT (SPX & SiCepat)
+/// Model data REJECT (ANTERAJA & SiCepat — perintah 4)
 /// ---------------------------------------------------------------------------
+
+/// Status reject yang sah (perintah 4).
+const List<String> rejectStatuses = [
+  'sedang diproses',
+  'sudah dikembalikan',
+  'dikirim ulang',
+  'lainnya',
+];
+
+/// Normalisasi jenis kurir. Perintah 4 memakai ANTERAJA (bukan SPX —
+/// SPX adalah nama di aplikasi web lama); data lama yang tersimpan dengan
+/// 'spx' dimigrasikan otomatis ke 'anteraja' saat dibaca, jadi data
+/// pengguna tidak hilang.
+String normalizeCourierType(String v) {
+  final t = v.trim().toLowerCase();
+  if (t == 'spx' || t == 'shopee express' || t == 'anteraja') return 'anteraja';
+  if (t == 'sicepat' || t == 'si cepat') return 'sicepat';
+  return t;
+}
+
+/// Label kurir untuk tampilan & export.
+String courierLabel(String type) {
+  final t = normalizeCourierType(type);
+  if (t == 'anteraja') return 'ANTERAJA';
+  if (t == 'sicepat') return 'SICEPAT';
+  return t.toUpperCase();
+}
 
 class RejectTrip {
   RejectTrip({
     required this.id,
-    required this.courierType, // 'spx' atau 'sicepat'
+    required this.courierType, // 'anteraja' atau 'sicepat'
     required this.date, // yyyy-MM-dd
     this.slot,
     required this.title,
@@ -276,7 +408,7 @@ class RejectTrip {
   final String id;
   final String courierType;
   final String date;
-  final int? slot; // 1-8, hanya SPX
+  final int? slot; // 1-8, hanya ANTERAJA
   final String title;
 
   Map<String, dynamic> toJson() => {
@@ -289,7 +421,7 @@ class RejectTrip {
 
   factory RejectTrip.fromJson(Map<String, dynamic> j) => RejectTrip(
         id: (j['id'] ?? '').toString(),
-        courierType: (j['courierType'] ?? 'spx').toString(),
+        courierType: normalizeCourierType((j['courierType'] ?? 'anteraja').toString()),
         date: (j['date'] ?? '').toString(),
         slot: (j['slot'] as num?)?.toInt(),
         title: (j['title'] ?? '').toString(),
@@ -349,6 +481,11 @@ class RejectPackage {
     required this.resiNumber,
     required this.pcs,
     required this.description,
+    this.reason = '',
+    this.status = 'sedang diproses',
+    this.officer = '',
+    this.note = '',
+    this.createdDate = '',
   });
 
   final String id;
@@ -357,7 +494,30 @@ class RejectPackage {
   final String destination;
   final String resiNumber;
   final int pcs;
+
+  /// Keterangan lama (sebelum v1.0.4 dipakai sebagai alasan).
+  /// Disimpan terus untuk kompatibilitas; saat membuat/mengedit resi,
+  /// description selalu disamakan dengan [reason].
   final String description;
+
+  /// Alasan reject (teks bebas, perintah 4).
+  final String reason;
+
+  /// Status reject: 'sedang diproses' / 'sudah dikembalikan' /
+  /// 'dikirim ulang' / 'lainnya'.
+  final String status;
+
+  /// Nama petugas yang menangani reject.
+  final String officer;
+
+  /// Catatan tambahan.
+  final String note;
+
+  /// Tanggal resi dibuat (yyyy-MM-dd).
+  final String createdDate;
+
+  /// Alasan yang ditampilkan: field baru, jatuh ke description lama.
+  String get reasonOrDescription => reason.isNotEmpty ? reason : description;
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -367,6 +527,11 @@ class RejectPackage {
         'resiNumber': resiNumber,
         'pcs': pcs,
         'description': description,
+        'reason': reason,
+        'status': status,
+        'officer': officer,
+        'note': note,
+        'createdDate': createdDate,
       };
 
   factory RejectPackage.fromJson(Map<String, dynamic> j) => RejectPackage(
@@ -377,6 +542,11 @@ class RejectPackage {
         resiNumber: (j['resiNumber'] ?? '').toString(),
         pcs: (j['pcs'] as num?)?.toInt() ?? 0,
         description: (j['description'] ?? '').toString(),
+        reason: (j['reason'] ?? j['description'] ?? '').toString(),
+        status: (j['status'] ?? 'sedang diproses').toString(),
+        officer: (j['officer'] ?? '').toString(),
+        note: (j['note'] ?? '').toString(),
+        createdDate: (j['createdDate'] ?? '').toString(),
       );
 }
 
@@ -420,6 +590,196 @@ class RejectData {
       );
 
   factory RejectData.empty() => RejectData();
+}
+
+/// Satu baris export reject (perintah 4): Tanggal, Kurir, No SMU, No TO,
+/// No Resi, Alasan, Status, Petugas, Catatan.
+class RejectExportRow {
+  const RejectExportRow({
+    required this.date,
+    required this.courier,
+    required this.smu,
+    required this.to,
+    required this.resi,
+    required this.reason,
+    required this.status,
+    required this.officer,
+    required this.note,
+    this.packageId = '',
+  });
+
+  final String date;
+  final String courier;
+  final String smu;
+  final String to;
+  final String resi;
+  final String reason;
+  final String status;
+  final String officer;
+  final String note;
+
+  /// ID paket asal (untuk edit/hapus dari hasil pencarian; tidak diexport).
+  final String packageId;
+
+  List<String> get cells => [date, courier, smu, to, resi, reason, status, officer, note];
+
+  Map<String, dynamic> toJson() => {
+        'date': date,
+        'courier': courier,
+        'smu': smu,
+        'to': to,
+        'resi': resi,
+        'reason': reason,
+        'status': status,
+        'officer': officer,
+        'note': note,
+        'packageId': packageId,
+      };
+
+  factory RejectExportRow.fromJson(Map<String, dynamic> j) => RejectExportRow(
+        date: (j['date'] ?? '').toString(),
+        courier: (j['courier'] ?? '').toString(),
+        smu: (j['smu'] ?? '').toString(),
+        to: (j['to'] ?? '').toString(),
+        resi: (j['resi'] ?? '').toString(),
+        reason: (j['reason'] ?? '').toString(),
+        status: (j['status'] ?? '').toString(),
+        officer: (j['officer'] ?? '').toString(),
+        note: (j['note'] ?? '').toString(),
+        packageId: (j['packageId'] ?? '').toString(),
+      );
+}
+
+/// Ratakan data reject menjadi baris export, dengan filter opsional
+/// (kurir, status, pencarian resi/TO/SMU/tanggal/kurir). Urutan: trip
+/// terbaru dulu, lalu urutan input resi.
+List<RejectExportRow> rejectExportRows(
+  RejectData data, {
+  String? courier,
+  String? status,
+  String? query,
+}) {
+  final trips = data.trips.toList()..sort((a, b) => b.date.compareTo(a.date));
+  final q = (query ?? '').trim().toLowerCase();
+  final rows = <RejectExportRow>[];
+  for (final trip in trips) {
+    if (courier != null && trip.courierType != courier) continue;
+    final smus = data.smus.where((s) => s.tripId == trip.id).toList();
+    final smuById = {for (final s in smus) s.id: s};
+    final tos = data.tos.where((t) => smuById.containsKey(t.smuId)).toList();
+    final toById = {for (final t in tos) t.id: t};
+    for (final p in data.packages.where((p) => p.tripId == trip.id)) {
+      if (status != null && p.status != status) continue;
+      final to = p.toId == null ? null : toById[p.toId];
+      final smu = to == null ? null : smuById[to.smuId];
+      final row = RejectExportRow(
+        date: trip.date,
+        courier: courierLabel(trip.courierType),
+        smu: smu?.smuNumber ?? '',
+        to: to?.toNumber ?? '',
+        resi: p.resiNumber,
+        reason: p.reasonOrDescription,
+        status: p.status,
+        officer: p.officer,
+        note: p.note,
+        packageId: p.id,
+      );
+      if (q.isNotEmpty) {
+        final hay = [row.date, row.courier, row.smu, row.to, row.resi]
+            .join(' ')
+            .toLowerCase();
+        if (!hay.contains(q)) continue;
+      }
+      rows.add(row);
+    }
+  }
+  return rows;
+}
+
+/// Jumlah resi reject per kurir (untuk ringkasan).
+Map<String, int> rejectCountByCourier(RejectData data) {
+  final tripCourier = {for (final t in data.trips) t.id: t.courierType};
+  final map = <String, int>{'anteraja': 0, 'sicepat': 0};
+  for (final p in data.packages) {
+    final c = tripCourier[p.tripId];
+    if (c == null) continue;
+    map[c] = (map[c] ?? 0) + 1;
+  }
+  return map;
+}
+
+/// Jumlah resi reject per status (untuk ringkasan).
+Map<String, int> rejectCountByStatus(RejectData data) {
+  final map = <String, int>{for (final s in rejectStatuses) s: 0};
+  for (final p in data.packages) {
+    map[p.status] = (map[p.status] ?? 0) + 1;
+  }
+  return map;
+}
+
+/// Apakah nomor resi sudah ada (duplikat)? Dicari di TO yang sama bila
+/// [toId] diisi, di trip yang sama bila [tripId] diisi, atau di seluruh
+/// data bila keduanya null. Perintah 4: duplikat ditolak, jangan simpan
+/// dua kali.
+bool rejectResiExists(
+  RejectData data, {
+  String? toId,
+  String? tripId,
+  required String resi,
+}) {
+  final r = resi.trim();
+  if (r.isEmpty) return false;
+  return data.packages.any((p) {
+    if (p.resiNumber.trim() != r) return false;
+    if (toId != null) return p.toId == toId;
+    if (tripId != null) return p.tripId == tripId;
+    return true;
+  });
+}
+
+/// Satu catatan riwayat export reject SiCepat (perintah 5/6): tanggal
+/// export, nama file, dan snapshot baris yang diexport supaya riwayat
+/// bisa dibuka kembali persis seperti saat diexport.
+class SicepatExportRecord {
+  SicepatExportRecord({
+    required this.id,
+    required this.exportDate,
+    required this.fileName,
+    required this.rows,
+  });
+
+  /// ID unik catatan.
+  final String id;
+
+  /// Waktu export (ISO 8601).
+  final String exportDate;
+
+  /// Nama file yang disimpan saat export.
+  final String fileName;
+
+  /// Snapshot baris yang diexport.
+  final List<RejectExportRow> rows;
+
+  int get rowCount => rows.length;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'exportDate': exportDate,
+        'fileName': fileName,
+        'rows': rows.map((e) => e.toJson()).toList(),
+      };
+
+  factory SicepatExportRecord.fromJson(Map<String, dynamic> j) =>
+      SicepatExportRecord(
+        id: (j['id'] ?? '').toString(),
+        exportDate: (j['exportDate'] ?? '').toString(),
+        fileName: (j['fileName'] ?? '').toString(),
+        rows: List<RejectExportRow>.from(
+          (j['rows'] as List? ?? []).map(
+            (e) => RejectExportRow.fromJson(e as Map<String, dynamic>),
+          ),
+        ),
+      );
 }
 
 String newId() =>
