@@ -90,6 +90,100 @@ void main() {
     expect(generateSessionCode().length, 6);
   });
 
+  test('daftar grup target dari file contoh (kolom kelompok)', () {
+    final s = sampleSession();
+    expect(targetGroups(s), ['BTH', 'CGK']);
+    expect(targetGroupOf(s.items[0]), 'CGK');
+    expect(itemsInTargetGroup(s, 'CGK').length, 2);
+    expect(itemsInTargetGroup(s, null).length, 3);
+  });
+
+  test('matchCode dengan targetGroup: kode grup lain TIDAK COCOK', () {
+    final s = sampleSession();
+    // Kode Budi ada di CGK, bukan BTH.
+    expect(matchCode(s, 'TO202609277485A', targetGroup: 'CGK').matched, isTrue);
+    expect(matchCode(s, 'TO202609277485A', targetGroup: 'BTH').matched, isFalse);
+    // Kunci kedua (resi) juga tunduk pada target yang sama.
+    expect(matchCode(s, 'KOM.240718.0962', targetGroup: 'BTH').matched, isTrue);
+    expect(matchCode(s, 'KOM.240718.0962', targetGroup: 'CGK').matched, isFalse);
+    // "Semua Grup" (null) cocok seperti biasa.
+    expect(matchCode(s, 'TO202609277485A').matched, isTrue);
+    expect(matchCode(s, 'TO202609277485A', targetGroup: null).matched, isTrue);
+  });
+
+  test('ringkasan per kelompok: jumlah, KG, status & progres', () {
+    final s = sampleSession();
+    final sums = groupSummaries(s);
+    expect(sums.map((e) => e.group).toList(), ['BTH', 'CGK']);
+    final cgk = sums.firstWhere((e) => e.group == 'CGK');
+    expect(cgk.total, 2);
+    expect(cgk.totalWeight, closeTo(5.5, 0.001));
+    expect(cgk.scanned, 0);
+    expect(cgk.progress, 0);
+    expect(cgk.statusLabel, 'Belum Dimulai');
+    // Satu discan -> Berjalan, progres 0.5.
+    s.items[0].scanned = true;
+    final cgk2 = groupSummaries(s).firstWhere((e) => e.group == 'CGK');
+    expect(cgk2.scanned, 1);
+    expect(cgk2.progress, closeTo(0.5, 0.001));
+    expect(cgk2.statusLabel, 'Berjalan');
+    // Semua discan -> Selesai.
+    s.items[2].scanned = true;
+    final cgk3 = groupSummaries(s).firstWhere((e) => e.group == 'CGK');
+    expect(cgk3.statusLabel, 'Selesai');
+    expect(cgk3.progress, 1);
+  });
+
+  test('tanpa kolom kelompok & tanpa kunci kedua: 1 ringkasan tanpa kelompok', () {
+    final s = buildSession(
+      fileName: 'tanpa-kelompok.xlsx',
+      table: ParsedTable(
+        columns: ['TO NUMBER', 'Nama'],
+        rows: [
+          {'TO NUMBER': 'TO1', 'Nama': 'A'},
+          {'TO NUMBER': 'TO2', 'Nama': 'B'},
+        ],
+      ),
+      primaryKey: 'TO NUMBER',
+    );
+    expect(targetGroups(s), isEmpty);
+    expect(targetGroupOf(s.items.first), '');
+    final sums = groupSummaries(s);
+    expect(sums.length, 1);
+    expect(sums.first.group, '');
+    expect(sums.first.total, 2);
+    expect(sums.first.statusLabel, 'Belum Dimulai');
+  });
+
+  test('grup target & ringkasan dari file asli SLOT_8 pengguna', () async {
+    // File asli hanya ada di workspace ini; di mesin lain test dilewati.
+    final file = File('../user/files/SLOT_8___3_DES_2026_1_vimh.xlsx');
+    if (!await file.exists()) return;
+    final table = parseXlsx(await file.readAsBytes());
+    final s = buildSession(
+      fileName: 'SLOT_8.xlsx',
+      table: table,
+      primaryKey: 'TO NUMBER',
+      secondaryKey: 'LT Number',
+    );
+    // Tanpa kolom "kelompok": target = nomor LT (kunci kedua).
+    expect(targetGroups(s), ['LT0QC31RAMKL1', 'LT1QC31RQCGT1']);
+    expect(targetGroupOf(s.items.first), s.items.first.secondaryCode);
+    // Kode dari LT lain tidak cocok bila target dipilih.
+    expect(matchCode(s, 'TO20261203NY0KH', targetGroup: 'LT1QC31RQCGT1').matched, isTrue);
+    expect(matchCode(s, 'TO20261203NY0KH', targetGroup: 'LT0QC31RAMKL1').matched, isFalse);
+    final sums = groupSummaries(s);
+    expect(sums.map((e) => e.group).toList(), ['LT0QC31RAMKL1', 'LT1QC31RQCGT1']);
+    final lt0 = sums.firstWhere((e) => e.group == 'LT0QC31RAMKL1');
+    expect(lt0.total, 114);
+    expect(lt0.totalWeight, closeTo(2050.28, 0.001)); // sama seperti web
+    expect(lt0.statusLabel, 'Belum Dimulai');
+    final lt1 = sums.firstWhere((e) => e.group == 'LT1QC31RQCGT1');
+    expect(lt1.total, 22);
+    expect(lt1.totalWeight, closeTo(58.39, 0.001));
+    expect(lt1.statusLabel, 'Belum Dimulai');
+  });
+
   test('ekspor xlsx menghasilkan byte & berisi kolom Status', () {
     final s = sampleSession();
     s.items.first.scanned = true;
