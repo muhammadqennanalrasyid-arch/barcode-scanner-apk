@@ -53,6 +53,10 @@ String cellString(Object? value) {
 /// File dari MS Excel biasanya menulis Target relatif sehingga lolos.
 /// Perbaikan: ubah semua Target "/xl/..." / "xl/..." menjadi relatif
 /// ("worksheets/sheet1.xml", "styles.xml", ...) sebelum decode.
+///
+/// Fungsi ini juga membersihkan xl/styles.xml (lihat _sanitizeStylesXml):
+/// sebagian file (mis. ekspor WPS) mendeklarasikan ulang ID format
+/// built-in (< 164) sebagai `<numFmt>` custom — ditolak pustaka excel.
 Uint8List _normalizeXlsxTargets(Uint8List bytes) {
   try {
     final archive = ZipDecoder().decodeBytes(bytes);
@@ -75,6 +79,17 @@ Uint8List _normalizeXlsxTargets(Uint8List bytes) {
           continue;
         }
       }
+      if (file.name == 'xl/styles.xml') {
+        final content = file.content as List<int>;
+        final text = utf8.decode(content);
+        final fixed = _sanitizeStylesXml(text);
+        if (fixed != text) {
+          changed = true;
+          final fb = utf8.encode(fixed);
+          out.addFile(ArchiveFile(file.name, fb.length, fb));
+          continue;
+        }
+      }
       out.addFile(file);
     }
     if (!changed) return bytes;
@@ -85,10 +100,68 @@ Uint8List _normalizeXlsxTargets(Uint8List bytes) {
   }
 }
 
+/// Hapus entri `<numFmt>` yang numFmtId-nya < 164 dari blok `<numFmts>`.
+///
+/// ID 0–163 adalah format BUILT-IN Excel (0 = General, 14 = m/d/yyyy,
+/// 3 = #,##0, dst.) — pustaka excel 4.x menolak bila ID itu dideklarasikan
+/// ulang sebagai custom ("custom numFmtId starts at 164 but found a value
+/// of 0"). Sebagian pengekspor (mis. WPS) menulis ulang ketiganya di
+/// `<numFmts>`, sehingga file yang sah di Excel gagal dibuka di aplikasi.
+/// Perbaikan: buang entri built-in itu saja — formatnya tetap dikenali
+/// pustaka sebagai built-in — dan perbarui count; bila tidak ada entri
+/// tersisa, hapus seluruh blok. Referensi numFmtId di `<xf>` (cellXfs /
+/// cellStyleXfs) SENGAJA dibiarkan apa adanya: 0/14/3 sudah valid sebagai
+/// built-in, jadi pengenalan tanggal/angka tidak berubah.
+String _sanitizeStylesXml(String xml) {
+  try {
+    final blockMatch =
+        RegExp(r'<numFmts\b[^>]*>.*?</numFmts>', dotAll: true).firstMatch(xml);
+    if (blockMatch == null) return xml; // tidak ada blok / self-closing
+    final block = blockMatch.group(0)!;
+    final entryRe = RegExp(r'<numFmt\b[^>]*?(?:/>|>.*?</numFmt>)', dotAll: true);
+    final idRe = RegExp('numFmtId\\s*=\\s*["\'](\\d+)["\']');
+    var kept = 0;
+    final cleaned = block.replaceAllMapped(entryRe, (m) {
+      final tag = m.group(0)!;
+      final idMatch = idRe.firstMatch(tag);
+      final id = idMatch == null ? null : int.tryParse(idMatch.group(1)!);
+      if (id != null && id < 164) return ''; // built-in: buang
+      kept++;
+      return tag; // custom (>= 164) atau tak terbaca: pertahankan
+    });
+    if (kept == 0) return xml.replaceFirst(block, '');
+    final withCount = cleaned.replaceFirstMapped(
+      RegExp(r'<numFmts\b[^>]*>'),
+      (m) => m.group(0)!.replaceAllMapped(
+        RegExp('count\\s*=\\s*["\']\\d+["\']'),
+        (_) => 'count="$kept"',
+      ),
+    );
+    return xml.replaceFirst(block, withCount);
+  } catch (_) {
+    return xml;
+  }
+}
+
 /// Parse file .xlsx (format modern). File .xls lama (Excel 97-2003)
 /// TIDAK didukung pustaka Dart — pengguna diminta konversi ke .xlsx/.csv.
+///
+/// Jalur utama: pustaka excel (setelah sanitasi zip di atas). Bila pustaka
+/// tetap gagal (mis. styles.xml rusak parah), jatuh ke parser manual
+/// _parseXlsxManually yang membaca sheet XML + sharedStrings langsung —
+/// supaya file pengguna tetap bisa di-upload walau styles-nya rusak.
 ParsedTable parseXlsx(Uint8List bytes) {
-  final excel = Excel.decodeBytes(_normalizeXlsxTargets(bytes));
+  final sanitized = _normalizeXlsxTargets(bytes);
+  try {
+    return _parseXlsxWithLibrary(sanitized);
+  } catch (_) {
+    return _parseXlsxManually(sanitized);
+  }
+}
+
+/// Jalur utama parse .xlsx via pustaka excel 4.x.
+ParsedTable _parseXlsxWithLibrary(Uint8List bytes) {
+  final excel = Excel.decodeBytes(bytes);
   final sheetName = excel.tables.keys.first;
   final sheet = excel.tables[sheetName];
   if (sheet == null || sheet.rows.isEmpty) {
@@ -117,6 +190,298 @@ ParsedTable parseXlsx(Uint8List bytes) {
       map[columns[c]] = v;
     }
     if (anyValue) rows.add(map); // lewati baris kosong
+  }
+  if (rows.isEmpty) {
+    throw const FormatException('Tidak ada baris data di file ini.');
+  }
+  return ParsedTable(columns: columns, rows: rows);
+}
+
+/// Parser manual darurat untuk .xlsx: baca langsung sheet XML pertama +
+/// sharedStrings dari zip, tanpa menyentuh styles.xml sama sekali.
+///
+/// Dipakai hanya bila Excel.decodeBytes gagal. Menangani: shared string
+/// (t="s"), inline string (t="inlineStr"), string hasil rumus (t="str"),
+/// angka, boolean; sel error (t="e") dan sel kosong dibaca ''. Angka yang
+/// memakai style tanggal (numFmtId tanggal di cellXfs) diubah dari serial
+/// Excel menjadi tanggal ISO (yyyy-MM-dd). Bila styles.xml tidak bisa
+/// dibaca, angka tanggal tidak dikenali dan tampil apa adanya sebagai
+/// serial — kode scan (kolom kunci) tetap berfungsi.
+ParsedTable _parseXlsxManually(Uint8List bytes) {
+  final archive = ZipDecoder().decodeBytes(bytes);
+  final parts = <String, String>{};
+  for (final file in archive.files) {
+    if (!file.isFile) continue;
+    if (file.name.startsWith('xl/') && file.name.endsWith('.xml')) {
+      parts[file.name] =
+          utf8.decode(file.content as List<int>, allowMalformed: true);
+    }
+  }
+
+  // 1) Shared strings: tiap <si> = gabungan semua <t> di dalamnya.
+  final shared = <String>[];
+  final ssXml = parts['xl/sharedStrings.xml'];
+  if (ssXml != null) {
+    for (final si
+        in RegExp(r'<si>(.*?)</si>', dotAll: true).allMatches(ssXml)) {
+      final buf = StringBuffer();
+      for (final t in RegExp(r'<t[^>]*>(.*?)</t>', dotAll: true)
+          .allMatches(si.group(1)!)) {
+        buf.write(_xmlUnescape(t.group(1)!));
+      }
+      shared.add(buf.toString());
+    }
+  }
+
+  // 2) Style tanggal: indeks style (atribut s di <c>) -> apakah tanggal.
+  final dateStyles = _dateStyleIndexes(parts['xl/styles.xml']);
+
+  // 3) Cari sheet pertama lewat workbook.xml + rels; fallback sheet1.xml.
+  final sheetXml = parts[_firstSheetPath(parts)] ??
+      parts.entries
+          .firstWhere(
+            (e) => e.key.startsWith('xl/worksheets/'),
+            orElse: () => const MapEntry('', ''),
+          )
+          .value;
+  if (sheetXml.isEmpty) {
+    throw const FormatException('Sheet tidak ditemukan di file ini.');
+  }
+
+  // 4) Baca baris/sel dari sheet XML.
+  final grid = <List<String>>[];
+  for (final rowMatch in RegExp(r'<row\b[^>]*>(.*?)</row>', dotAll: true)
+      .allMatches(sheetXml)) {
+    final cells = <int, String>{};
+    var maxCol = -1;
+    for (final cellMatch in RegExp(r'<c\b[^>]*?(?:/>|>.*?</c>)', dotAll: true)
+        .allMatches(rowMatch.group(1)!)) {
+      final tag = cellMatch.group(0)!;
+      final col = _columnIndex(_attr(tag, 'r') ?? '');
+      if (col < 0) continue;
+      cells[col] = _manualCellValue(tag, shared, dateStyles);
+      if (col > maxCol) maxCol = col;
+    }
+    if (cells.isEmpty) continue;
+    final row = List<String>.filled(maxCol + 1, '');
+    cells.forEach((k, v) => row[k] = v);
+    grid.add(row);
+  }
+  return _tableFromGrid(grid);
+}
+
+/// Path sheet pertama: sheet/@r:id -> rels Target (relatif terhadap xl/).
+/// Mengembalikan null bila tidak bisa ditentukan (pemanggil pakai fallback).
+String? _firstSheetPath(Map<String, String> parts) {
+  try {
+    final workbookXml = parts['xl/workbook.xml'];
+    final relsXml = parts['xl/_rels/workbook.xml.rels'];
+    if (workbookXml == null || relsXml == null) return null;
+    final sheetMatch = RegExp(
+      '<sheet\\b[^>]*?r:id\\s*=\\s*["\']([^"\']+)["\']',
+    ).firstMatch(workbookXml);
+    if (sheetMatch == null) return null;
+    final rid = sheetMatch.group(1)!;
+    final targets = <String, String>{};
+    for (final rel in RegExp(r'<Relationship\b[^>]*?/>', dotAll: true)
+        .allMatches(relsXml)) {
+      final tag = rel.group(0)!;
+      final id = _attr(tag, 'Id');
+      final target = _attr(tag, 'Target');
+      if (id != null && target != null) targets[id] = target;
+    }
+    final target = targets[rid];
+    if (target == null) return null;
+    if (target.startsWith('/')) return target.substring(1);
+    return 'xl/$target';
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Indeks style (atribut s) yang formatnya tanggal/waktu, dari styles.xml.
+/// Mengembalikan himpunan kosong bila styles.xml tidak ada / tidak terbaca.
+Set<int> _dateStyleIndexes(String? stylesXml) {
+  if (stylesXml == null) return {};
+  try {
+    // numFmt custom: id -> formatCode (untuk deteksi format tanggal custom).
+    final fmtCodes = <int, String>{};
+    for (final m in RegExp(r'<numFmt\b[^>]*?/>', dotAll: true)
+        .allMatches(stylesXml)) {
+      final tag = m.group(0)!;
+      final id = int.tryParse(_attr(tag, 'numFmtId') ?? '');
+      final code = _attr(tag, 'formatCode');
+      if (id != null && code != null) fmtCodes[id] = code;
+    }
+    final cellXfs = RegExp(r'<cellXfs\b[^>]*>(.*?)</cellXfs>', dotAll: true)
+        .firstMatch(stylesXml);
+    if (cellXfs == null) return {};
+    final result = <int>{};
+    var idx = 0;
+    for (final m in RegExp(r'<xf\b[^>]*?(?:/>|>.*?</xf>)', dotAll: true)
+        .allMatches(cellXfs.group(1)!)) {
+      final id = int.tryParse(_attr(m.group(0)!, 'numFmtId') ?? '');
+      if (id != null && _isDateNumFmt(id, fmtCodes)) result.add(idx);
+      idx++;
+    }
+    return result;
+  } catch (_) {
+    return {};
+  }
+}
+
+/// Apakah numFmtId ini format tanggal/waktu (built-in Excel atau custom
+/// yang formatCode-nya mengandung token tanggal). ID tanggal built-in:
+/// 14–22, 27–36, 45–47, 50, 57.
+bool _isDateNumFmt(int id, Map<int, String> fmtCodes) {
+  const builtinDate = {
+    14, 15, 16, 17, 18, 19, 20, 21, 22,
+    27, 28, 29, 30, 31, 32, 33, 34, 35, 36,
+    45, 46, 47, 50, 57,
+  };
+  if (builtinDate.contains(id)) return true;
+  final code = fmtCodes[id];
+  if (code == null) return false;
+  final stripped = code
+      .replaceAll(RegExp(r'"[^"]*"'), '')
+      .replaceAll(RegExp(r'\[[^\]]*\]'), '')
+      .toLowerCase();
+  return stripped.contains('y') ||
+      stripped.contains('m') ||
+      stripped.contains('d');
+}
+
+/// Nilai satu sel `<c>...</c>` dari sheet XML mentah.
+String _manualCellValue(
+  String tag,
+  List<String> shared,
+  Set<int> dateStyles,
+) {
+  final type = _attr(tag, 't');
+  final styleIdx = int.tryParse(_attr(tag, 's') ?? '');
+  final vMatch = RegExp(r'<v>(.*?)</v>', dotAll: true).firstMatch(tag);
+  final v = vMatch == null ? '' : _xmlUnescape(vMatch.group(1)!);
+  switch (type) {
+    case 's': // shared string
+      final idx = int.tryParse(v);
+      if (idx == null || idx < 0 || idx >= shared.length) return '';
+      return shared[idx];
+    case 'inlineStr':
+      final buf = StringBuffer();
+      final isMatch =
+          RegExp(r'<is>(.*?)</is>', dotAll: true).firstMatch(tag);
+      if (isMatch != null) {
+        for (final t in RegExp(r'<t[^>]*>(.*?)</t>', dotAll: true)
+            .allMatches(isMatch.group(1)!)) {
+          buf.write(_xmlUnescape(t.group(1)!));
+        }
+      }
+      return buf.toString();
+    case 'str': // string hasil rumus, nilainya di <v>
+      return v;
+    case 'b':
+      return v == '1' || v.toLowerCase() == 'true' ? 'true' : 'false';
+    case 'e': // sel error
+      return '';
+    default: // angka (atau tanpa t)
+      if (v.isEmpty) return '';
+      if (styleIdx != null && dateStyles.contains(styleIdx)) {
+        final serial = double.tryParse(v);
+        if (serial != null) return _excelSerialToDate(serial);
+      }
+      final num = double.tryParse(v);
+      if (num != null) {
+        return num == num.truncateToDouble() ? num.toInt().toString() : v;
+      }
+      return v;
+  }
+}
+
+/// Serial tanggal Excel -> 'yyyy-MM-dd' (atau ISO datetime bila ada jam).
+/// Serial = hari sejak 1899-12-30. Bug kabisat 1900 Excel diabaikan —
+/// tidak relevan untuk tanggal modern.
+String _excelSerialToDate(double serial) {
+  final base = DateTime.utc(1899, 12, 30);
+  final days = serial.floor();
+  final fraction = serial - days;
+  final date = base.add(Duration(days: days));
+  if (fraction <= 0) return _isoDate(date);
+  final dt = date.add(Duration(milliseconds: (fraction * 86400000).round()));
+  return dt.toIso8601String();
+}
+
+String _isoDate(DateTime d) =>
+    '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+/// Indeks kolom (0-based) dari ref sel, mis. 'A1' -> 0, 'AA12' -> 26.
+int _columnIndex(String ref) {
+  var col = 0;
+  var i = 0;
+  while (i < ref.length) {
+    final c = ref.codeUnitAt(i);
+    if (c >= 65 && c <= 90) {
+      col = col * 26 + (c - 64);
+    } else if (c >= 97 && c <= 122) {
+      col = col * 26 + (c - 96);
+    } else {
+      break;
+    }
+    i++;
+  }
+  return i == 0 ? -1 : col - 1;
+}
+
+/// Nilai atribut XML (kutip ganda atau tunggal), atau null bila tak ada.
+String? _attr(String tag, String name) {
+  final m = RegExp('$name\\s*=\\s*["\']([^"\']*)["\']').firstMatch(tag);
+  return m?.group(1);
+}
+
+/// Unescape entitas XML (&amp; &lt; &gt; &quot; &apos; &#123; &#x1F;).
+String _xmlUnescape(String s) {
+  if (!s.contains('&')) return s;
+  var out = s
+      .replaceAll('&lt;', '<')
+      .replaceAll('&gt;', '>')
+      .replaceAll('&quot;', '"')
+      .replaceAll('&apos;', "'")
+      .replaceAll('&amp;', '&');
+  out = out.replaceAllMapped(RegExp(r'&#(\d+);'), (m) {
+    final code = int.tryParse(m.group(1)!);
+    return code == null ? m.group(0)! : String.fromCharCode(code);
+  });
+  out = out.replaceAllMapped(RegExp(r'&#x([0-9a-fA-F]+);'), (m) {
+    final code = int.tryParse(m.group(1)!, radix: 16);
+    return code == null ? m.group(0)! : String.fromCharCode(code);
+  });
+  return out;
+}
+
+/// Bentuk ParsedTable dari grid baris mentah, dengan aturan yang sama
+/// seperti jalur pustaka: baris pertama = header (berhenti di kolom kosong
+/// pertama), baris kosong dilewati, kolom pendek diisi ''.
+ParsedTable _tableFromGrid(List<List<String>> grid) {
+  final nonEmpty =
+      grid.where((r) => r.any((c) => c.trim().isNotEmpty)).toList();
+  if (nonEmpty.isEmpty) {
+    throw const FormatException('File Excel kosong atau tidak bisa dibaca.');
+  }
+  final columns = <String>[];
+  for (final name in nonEmpty.first) {
+    if (name.isEmpty) break;
+    columns.add(name);
+  }
+  if (columns.isEmpty) {
+    throw const FormatException('Baris pertama harus berisi nama kolom.');
+  }
+  final rows = <Map<String, String>>[];
+  for (var i = 1; i < nonEmpty.length; i++) {
+    final cells = nonEmpty[i];
+    final map = <String, String>{};
+    for (var c = 0; c < columns.length; c++) {
+      map[columns[c]] = c < cells.length ? cells[c] : '';
+    }
+    if (map.values.any((v) => v.isNotEmpty)) rows.add(map);
   }
   if (rows.isEmpty) {
     throw const FormatException('Tidak ada baris data di file ini.');
