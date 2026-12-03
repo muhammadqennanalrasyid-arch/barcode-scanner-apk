@@ -1,8 +1,8 @@
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../excel_io.dart';
+import '../export_save.dart';
 import '../main.dart';
 import '../models.dart';
 import '../store.dart';
@@ -49,10 +49,7 @@ class _ResultsScreenState extends State<ResultsScreen> {
             summaries.any((g) => g.group == _groupFilter)
         ? _groupFilter
         : null;
-    var items = session.items;
-    if (activeGroup != null) {
-      items = items.where((e) => targetGroupOf(e) == activeGroup).toList();
-    }
+    var items = orderedResultItems(session, targetGroup: activeGroup);
     if (_filter == _Filter.sudah) {
       items = items.where((e) => e.scanned).toList();
     } else if (_filter == _Filter.belum) {
@@ -82,7 +79,7 @@ class _ResultsScreenState extends State<ResultsScreen> {
                   color: kGreen,
                 ),
               ),
-              Expanded(child: StatCard(label: 'Total Data', value: '${session.total}')), 
+              Expanded(child: StatCard(label: 'Total Data', value: '${session.total}')),
               Expanded(
                 child: StatCard(
                   label: 'Total Berat (KG)',
@@ -135,7 +132,7 @@ class _ResultsScreenState extends State<ResultsScreen> {
             children: [
               Expanded(
                 child: ElevatedButton.icon(
-                  onPressed: () => _export(context, session),
+                  onPressed: () => _export(context, session, 'xlsx'),
                   icon: const Icon(Icons.file_download),
                   label: const Text('Ekspor Excel'),
                 ),
@@ -143,22 +140,31 @@ class _ResultsScreenState extends State<ResultsScreen> {
               const SizedBox(width: 8),
               Expanded(
                 child: OutlinedButton.icon(
-                  onPressed: () async {
-                    final ok = await confirmDialog(
-                      context,
-                      title: 'Reset Hasil Scan?',
-                      message: 'Semua status scan akan dihapus. Data tetap tersimpan.',
-                    );
-                    if (ok) {
-                      await state.resetScanStatus();
-                      if (context.mounted) showSnack(context, 'Status scan sudah direset.');
-                    }
-                  },
-                  icon: const Icon(Icons.refresh),
-                  label: const Text('Reset'),
+                  onPressed: () => _export(context, session, 'csv'),
+                  icon: const Icon(Icons.table_chart),
+                  label: const Text('Ekspor CSV'),
                 ),
               ),
             ],
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: () async {
+                final ok = await confirmDialog(
+                  context,
+                  title: 'Reset Hasil Scan?',
+                  message: 'Semua status scan akan dihapus. Data tetap tersimpan.',
+                );
+                if (ok) {
+                  await state.resetScanStatus();
+                  if (context.mounted) showSnack(context, 'Status scan sudah direset.');
+                }
+              },
+              icon: const Icon(Icons.refresh),
+              label: const Text('Reset'),
+            ),
           ),
           const SizedBox(height: 12),
           TextField(
@@ -198,8 +204,12 @@ class _ResultsScreenState extends State<ResultsScreen> {
           ..._buildItemWidgets(items, summaries),
           const SizedBox(height: 12),
           const Text(
-            'Ekspor menyertakan kolom Status (Sudah Scan / Belum Scan), baris pemisah '
-            'antar kelompok berisi total KG kelompok, dan spasi sesuai pengaturan.',
+            'Daftar di atas mengikuti urutan yang sama seperti export: '
+            'data yang sudah discan di ATAS sesuai urutan scan, '
+            'dipisah 1 baris kosong tiap kelompok berisi jumlah KG kelompok; '
+            'di bawahnya data yang belum discan + 1 baris kosong berisi '
+            'jumlah total KG-nya. File tersimpan otomatis, lalu muncul '
+            'pop-up untuk membuka hasil export.',
             style: TextStyle(fontSize: 12, color: Colors.black54),
           ),
         ],
@@ -207,58 +217,67 @@ class _ResultsScreenState extends State<ResultsScreen> {
     );
   }
 
-  /// Daftar baris hasil dengan pemisah antar kelompok (perintah 3):
-  /// tiap kali kelompok berganti, disisipkan 1 baris pemisah berisi nama
-  /// kelompok, jumlah data, dan total KG-nya. Baris yang sudah discan
-  /// berlatar HIJAU, yang belum berlatar MERAH (perintah 2).
+  /// Daftar baris hasil dengan urutan yang SAMA seperti export (perintah
+  /// 4 Des 2026): data yang sudah discan di ATAS sesuai urutan scan,
+  /// data yang belum discan di BAWAH sesuai urutan file. Di akhir
+  /// bagian sudah-scan disisipkan 1 baris pemisah per kelompok yang
+  /// sudah klop (perintah 3), konsisten dengan export. Baris yang sudah
+  /// discan berlatar HIJAU, yang belum berlatar MERAH (perintah 2).
+  /// Daftar ini TIDAK menampilkan baris kosong spasi (hanya di export).
   List<Widget> _buildItemWidgets(
     List<ScanItem> items,
     List<GroupSummary> summaries,
   ) {
     final widgets = <Widget>[];
-    String? prevGroup;
-    for (final item in items) {
-      final g = targetGroupOf(item);
-      if (prevGroup != null && g != prevGroup) {
-        final summary = summaries.firstWhere(
-          (s) => s.group == prevGroup,
-          orElse: () => GroupSummary(group: prevGroup!, total: 0, scanned: 0, totalWeight: 0),
-        );
-        widgets.add(_GroupSeparator(summary: summary));
+    final scanned = items.where((e) => e.scanned).toList();
+    final unscanned = items.where((e) => !e.scanned).toList();
+    for (final item in scanned) {
+      widgets.add(_itemCard(item));
+    }
+    // Pemisah klop di akhir bagian sudah-scan: hanya kelompok yang
+    // sudah klop DAN punya item yang tampil di daftar ini (jadi tetap
+    // benar saat daftar difilter kelompok / pencarian).
+    final displayedGroups = scanned.map(targetGroupOf).toSet();
+    for (final s in summaries) {
+      if (s.isComplete && displayedGroups.contains(s.group)) {
+        widgets.add(_GroupSeparator(summary: s));
       }
-      widgets.add(
-        Card(
-          // Perintah 2: sudah discan = hijau, belum = merah.
-          color: item.scanned
-              ? const Color(0xFFE8F5E9)
-              : const Color(0xFFFDECEA),
-          child: ListTile(
-            leading: Icon(
-              item.scanned ? Icons.check_circle : Icons.radio_button_unchecked,
-              color: item.scanned ? kGreen : kRed,
-            ),
-            title: Text(item.code, style: const TextStyle(fontWeight: FontWeight.bold)),
-            subtitle: Text(
-              [
-                if (item.group.isNotEmpty) 'Kelompok: ${item.group}',
-                if ((item.row['KG'] ?? '').isNotEmpty) '${item.row['KG']} KG',
-                if (item.scannedAt != null) formatDateTime(item.scannedAt),
-              ].join(' • '),
-            ),
-            trailing: Text(
-              item.scanned ? 'Sudah Scan' : 'Belum Scan',
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.bold,
-                color: item.scanned ? kGreen : kRed,
-              ),
-            ),
-          ),
-        ),
-      );
-      prevGroup = g;
+    }
+    for (final item in unscanned) {
+      widgets.add(_itemCard(item));
     }
     return widgets;
+  }
+
+  Widget _itemCard(ScanItem item) {
+    return Card(
+      // Perintah 2: sudah discan = hijau, belum = merah.
+      color: item.scanned
+          ? const Color(0xFFE8F5E9)
+          : const Color(0xFFFDECEA),
+      child: ListTile(
+        leading: Icon(
+          item.scanned ? Icons.check_circle : Icons.radio_button_unchecked,
+          color: item.scanned ? kGreen : kRed,
+        ),
+        title: Text(item.code, style: const TextStyle(fontWeight: FontWeight.bold)),
+        subtitle: Text(
+          [
+            if (item.group.isNotEmpty) 'Kelompok: ${item.group}',
+            if ((item.row['KG'] ?? '').isNotEmpty) '${item.row['KG']} KG',
+            if (item.scannedAt != null) formatDateTime(item.scannedAt),
+          ].join(' • '),
+        ),
+        trailing: Text(
+          item.scanned ? 'Sudah Scan' : 'Belum Scan',
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.bold,
+            color: item.scanned ? kGreen : kRed,
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _chip(String label, _Filter value) {
@@ -271,21 +290,17 @@ class _ResultsScreenState extends State<ResultsScreen> {
     );
   }
 
-  Future<void> _export(BuildContext context, ScanSessionData session) async {
+  /// Export hasil scan (xlsx/csv): autosave ke dokumen aplikasi, lalu
+  /// pop-up "Buka Hasil Export" (perintah 4 Des 2026).
+  Future<void> _export(BuildContext context, ScanSessionData session, String ext) async {
     try {
-      final bytes = exportResultsXlsx(session);
-      final name = exportFileName('xlsx');
-      final path = await FilePicker.platform.saveFile(
-        dialogTitle: 'Simpan hasil scan',
-        fileName: name,
-        bytes: bytes,
-      );
+      final bytes = ext == 'xlsx'
+          ? exportResultsXlsx(session)
+          : utf8Bytes(exportResultsCsv(session));
+      final name = autosaveExportFileName('hasil-scan', ext);
+      final file = await saveExportToDocuments(name, bytes);
       if (!context.mounted) return;
-      if (path != null) {
-        showSnack(context, 'Hasil scan tersimpan: $path');
-      } else {
-        showSnack(context, 'Ekspor dibatalkan.');
-      }
+      await showExportSavedDialog(context, fileName: name, filePath: file.path);
     } catch (e) {
       if (!context.mounted) return;
       showSnack(context, 'Gagal mengekspor: $e', error: true);
@@ -383,9 +398,10 @@ class _GroupSummaryCard extends StatelessWidget {
   }
 }
 
-/// Pemisah antar kelompok di daftar Hasil (perintah 3): 1 baris pemisah
-/// berisi nama kelompok yang baru berakhir, jumlah data, dan total KG.
-/// Bila kelompok itu sudah klop (semua discan), diberi label "Selesai".
+/// Pemisah kelompok klop di daftar Hasil (perintah 3): 1 baris pemisah
+/// berisi nama kelompok yang sudah klop, jumlah data, dan total KG-nya,
+/// diletakkan di akhir bagian sudah-scan (konsisten dengan export).
+/// Kelompok yang belum klop tidak mendapat baris pemisah.
 class _GroupSeparator extends StatelessWidget {
   const _GroupSeparator({required this.summary});
 

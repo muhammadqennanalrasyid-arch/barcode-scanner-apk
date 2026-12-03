@@ -119,7 +119,7 @@ String _sanitizeStylesXml(String xml) {
     if (blockMatch == null) return xml; // tidak ada blok / self-closing
     final block = blockMatch.group(0)!;
     final entryRe = RegExp(r'<numFmt\b[^>]*?(?:/>|>.*?</numFmt>)', dotAll: true);
-    final idRe = RegExp('numFmtId\\s*=\\s*[\"\\\'](\\d+)[\"\\\']');
+    final idRe = RegExp('numFmtId\\s*=\\s*["\'](\\d+)["\']');
     var kept = 0;
     final cleaned = block.replaceAllMapped(entryRe, (m) {
       final tag = m.group(0)!;
@@ -133,7 +133,7 @@ String _sanitizeStylesXml(String xml) {
     final withCount = cleaned.replaceFirstMapped(
       RegExp(r'<numFmts\b[^>]*>'),
       (m) => m.group(0)!.replaceAllMapped(
-        RegExp('count\\s*=\\s*[\"\\\']\\d+[\"\\\']'),
+        RegExp('count\\s*=\\s*["\']\\d+["\']'),
         (_) => 'count="$kept"',
       ),
     );
@@ -359,7 +359,7 @@ String? _firstSheetPath(Map<String, String> parts) {
     final relsXml = parts['xl/_rels/workbook.xml.rels'];
     if (workbookXml == null || relsXml == null) return null;
     final sheetMatch = RegExp(
-      '<sheet\\b[^>]*?r:id\\s*=\\s*[\"\\\']([^\"\\\']+)[\"\\\']',
+      '<sheet\\b[^>]*?r:id\\s*=\\s*["\']([^"\']+)["\']',
     ).firstMatch(workbookXml);
     if (sheetMatch == null) return null;
     final rid = sheetMatch.group(1)!;
@@ -515,7 +515,7 @@ int _columnIndex(String ref) {
 
 /// Nilai atribut XML (kutip ganda atau tunggal), atau null bila tak ada.
 String? _attr(String tag, String name) {
-  final m = RegExp('$name\\s*=\\s*[\"\\\']([^\"\\\']*)[\"\\\']').firstMatch(tag);
+  final m = RegExp('$name\\s*=\\s*["\']([^"\']*)["\']').firstMatch(tag);
   return m?.group(1);
 }
 
@@ -630,96 +630,120 @@ ScanSessionData buildSession({
   );
 }
 
-/// Ekspor hasil scan ke .xlsx:
-/// - semua kolom asli + kolom "Status" (Sudah Scan / Belum Scan); nilai
-///   tiap baris dipakai persis seperti string aslinya dari file upload
-///   (perintah 8 — KG tidak diformat ulang, digit & titik dipertahankan)
-/// - spasi (perintah 2 & Opsi B perintah 14): baris kosong disisipkan
-///   mengikuti batas yang TERCATAT saat scan berlangsung; baris kosong
-///   pertama tiap blok berisi JUMLAH KG dari N data valid pembentuk
-///   kelompok itu di kolom KG. Bila belum ada batas yang terbentuk,
-///   dihitung dengan interval saat ini (seperti dulu).
-/// - pemisah kelompok (perintah 3): bila satu kelompok sudah klop
-///   (semua datanya sudah discan), disisipkan 1 baris pemisah berisi
-///   total KG kelompok itu sebelum kelompok berikutnya.
-Uint8List exportResultsXlsx(ScanSessionData session) {
-  final excel = Excel.createExcel();
-  final sheet = excel['Hasil Scan'];
-
+/// Baris-baris export hasil scan (dipakai .xlsx dan .csv — layoutnya
+/// SAMA, perintah 4 Des 2026):
+/// 1. Header: semua kolom asli + kolom "Status" (Sudah Scan / Belum
+///    Scan); nilai tiap baris dipakai persis seperti string aslinya
+///    dari file upload (perintah 8 — KG tidak diformat ulang, digit &
+///    titik dipertahankan).
+/// 2. Bagian SUDAH SCAN di ATAS, berurutan sesuai URUTAN SCAN
+///    (scanOrder), bukan urutan file. Setiap kelompok N data valid
+///    yang sudah discan dipisahkan TEPAT 1 baris kosong yang kolom
+///    KG-nya berisi JUMLAH KG kelompok itu (spasi perintah 2, kini
+///    1 baris; batas mengikuti yang TERCATAT saat scan — Opsi B
+///    perintah 14: mengubah interval tidak mengubah batas lama).
+///    Bila belum ada batas yang terbentuk, dihitung dengan interval
+///    saat ini dari data yang sudah discan.
+/// 3. Pemisah kelompok klop (perintah 3): 1 baris per kelompok yang
+///    sudah klop, di akhir bagian sudah-scan, berisi total KG
+///    kelompok itu. Bila tidak ada kelompok klop, tidak ada baris ini.
+/// 4. Bagian BELUM SCAN di BAWAH, urutan file asli, dipisahkan dari
+///    bagian sudah-scan dengan 1 baris kosong. Setelah blok belum-scan
+///    ada 1 baris kosong yang kolom KG-nya berisi JUMLAH TOTAL KG
+///    semua data belum scan.
+/// 5. Kasus tepi: spasi mati (interval 0) -> bagian sudah-scan tanpa
+///    baris kosong spasi; tidak ada data belum scan -> tidak ada
+///    bagian belum-scan; tidak ada data sudah scan -> header + data
+///    belum scan + baris jumlah KG-nya.
+List<List<String>> exportResultsRows(ScanSessionData session) {
   final headers = [...session.columns, 'Status'];
-  sheet.appendRow(headers.map((h) => TextCellValue(h)).toList());
-
   final kgIndex = session.columns.indexWhere((c) => c.toUpperCase() == 'KG');
-  final groupTotals = weightPerTargetGroup(session);
+  final rows = <List<String>>[headers];
 
-  // Batas spasi yang tercatat (Opsi B), diurutkan posisi itemnya.
-  final breaks = session.spasiBreaks.toList()
-    ..sort((a, b) => a.afterIndex.compareTo(b.afterIndex));
+  List<String> dataRow(ScanItem item) => [
+        ...session.columns.map((c) => item.row[c] ?? ''),
+        item.scanned ? 'Sudah Scan' : 'Belum Scan',
+      ];
+
+  List<String> blankRow({String kgValue = ''}) {
+    final row = List<String>.filled(headers.length, '');
+    if (kgIndex >= 0 && kgValue.isNotEmpty) row[kgIndex] = kgValue;
+    return row;
+  }
+
+  double kgOf(ScanItem item) =>
+      parseWeight(item.row['KG'] ?? item.row['kg'] ?? '');
+
+  // --- Bagian sudah scan (urutan scan) + spasi 1 baris kosong ---
+  // Urutan SAMA dengan daftar tab Hasil: orderedResultItems.
+  final ordered = orderedResultItems(session);
+  final scanned = ordered.where((e) => e.scanned).toList();
+  final unscanned = ordered.where((e) => !e.scanned).toList();
   final breakByIndex = <int, SpasiBreak>{};
-  for (final b in breaks) {
+  for (final b in session.spasiBreaks) {
     breakByIndex.putIfAbsent(b.afterIndex, () => b);
   }
-  // Belum ada batas yang terbentuk: hitung ulang dengan interval saat ini.
-  final useFallback = breaks.isEmpty && session.spasiInterval > 0;
+  // Belum ada batas yang terbentuk: hitung ulang dari data yang sudah
+  // discan dengan interval saat ini.
+  final useFallback = breakByIndex.isEmpty && session.spasiInterval > 0;
   var fallbackCount = 0;
   var fallbackKg = 0.0;
 
-  void appendSpasiBlock(int size, double totalKg) {
-    for (var i = 0; i < size; i++) {
-      final row = List<String>.filled(headers.length, '');
-      if (i == 0 && kgIndex >= 0) {
-        row[kgIndex] = _fmtKg(totalKg);
-      }
-      sheet.appendRow(row.map((v) => TextCellValue(v)).toList());
-    }
-  }
-
-  void appendSeparator(String group) {
-    final row = List<String>.filled(headers.length, '');
-    if (kgIndex >= 0) {
-      final total = groupTotals[group] ?? 0;
-      row[kgIndex] = 'Total $group: ${_fmtKg(total)} KG';
-    }
-    row[0] = '--- Total Kelompok $group ---';
-    sheet.appendRow(row.map((v) => TextCellValue(v)).toList());
-  }
-
-  String? currentGroup;
-  var firstRow = true;
-
-  for (var i = 0; i < session.items.length; i++) {
-    final item = session.items[i];
-    final group = targetGroupOf(item);
-    if (!firstRow && group != currentGroup && currentGroup != null) {
-      // Kelompok sebelumnya selesai (klop) -> 1 baris pemisah.
-      if (isGroupComplete(session, currentGroup)) {
-        appendSeparator(currentGroup);
-      }
-    }
-    firstRow = false;
-    currentGroup = group;
-
-    final values = session.columns.map((c) => item.row[c] ?? '').toList()
-      ..add(item.scanned ? 'Sudah Scan' : 'Belum Scan');
-    sheet.appendRow(values.map((v) => TextCellValue(v)).toList());
-
-    final br = breakByIndex[i];
+  for (final item in scanned) {
+    rows.add(dataRow(item));
+    final fileIndex = session.items.indexOf(item);
+    final br = breakByIndex[fileIndex];
     if (br != null) {
-      appendSpasiBlock(br.size, br.totalKg);
+      rows.add(blankRow(kgValue: _fmtKg(br.totalKg)));
     } else if (useFallback) {
       fallbackCount++;
-      fallbackKg += parseWeight(item.row['KG'] ?? item.row['kg'] ?? '');
+      fallbackKg += kgOf(item);
       if (fallbackCount >= session.spasiInterval) {
-        appendSpasiBlock(session.spasiInterval, fallbackKg);
+        rows.add(blankRow(kgValue: _fmtKg(fallbackKg)));
         fallbackCount = 0;
         fallbackKg = 0;
       }
     }
   }
-  if (currentGroup != null && isGroupComplete(session, currentGroup)) {
-    appendSeparator(currentGroup);
+
+  // --- Pemisah kelompok klop, di akhir bagian sudah-scan ---
+  if (scanned.isNotEmpty) {
+    final groupTotals = weightPerTargetGroup(session);
+    for (final g in groupSummaries(session)) {
+      if (!g.isComplete) continue;
+      final row = List<String>.filled(headers.length, '');
+      row[0] = '--- Total Kelompok ${g.group} ---';
+      if (kgIndex >= 0) {
+        row[kgIndex] =
+            'Total ${g.group}: ${_fmtKg(groupTotals[g.group] ?? 0)} KG';
+      }
+      rows.add(row);
+    }
   }
 
+  // --- Bagian belum scan (urutan file) + jumlah total KG-nya ---
+  if (unscanned.isNotEmpty) {
+    if (scanned.isNotEmpty) {
+      rows.add(List<String>.filled(headers.length, ''));
+    }
+    for (final item in unscanned) {
+      rows.add(dataRow(item));
+    }
+    final totalKg =
+        unscanned.fold<double>(0, (sum, e) => sum + kgOf(e));
+    rows.add(blankRow(kgValue: _fmtKg(totalKg)));
+  }
+
+  return rows;
+}
+
+/// Ekspor hasil scan ke .xlsx (layout lihat [exportResultsRows]).
+Uint8List exportResultsXlsx(ScanSessionData session) {
+  final excel = Excel.createExcel();
+  final sheet = excel['Hasil Scan'];
+  for (final row in exportResultsRows(session)) {
+    sheet.appendRow(row.map((v) => TextCellValue(v)).toList());
+  }
   final bytes = excel.encode();
   if (bytes == null) throw StateError('Gagal membuat file Excel.');
   return Uint8List.fromList(bytes);
@@ -787,17 +811,10 @@ String _fmtKg(double v) {
   return v.toStringAsFixed(2);
 }
 
-/// Ekspor hasil scan ke .csv (cadangan bila Excel gagal).
+/// Ekspor hasil scan ke .csv — layout SAMA dengan .xlsx
+/// (lihat [exportResultsRows]).
 String exportResultsCsv(ScanSessionData session) {
-  final headers = [...session.columns, 'Status'];
-  final rows = <List<String>>[headers];
-  for (final item in session.items) {
-    rows.add([
-      ...session.columns.map((c) => item.row[c] ?? ''),
-      item.scanned ? 'Sudah Scan' : 'Belum Scan',
-    ]);
-  }
-  return const ListToCsvConverter().convert(rows);
+  return const ListToCsvConverter().convert(exportResultsRows(session));
 }
 
 /// Nama file ekspor, mis. "hasil-scan-2026-12-03.xlsx".

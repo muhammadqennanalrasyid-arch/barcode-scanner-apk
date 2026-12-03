@@ -6,9 +6,12 @@ import 'dart:math';
 /// ---------------------------------------------------------------------------
 
 /// Satu batas spasi (Opsi B, perintah 14): setelah item ke-[afterIndex]
-/// disisipkan [size] baris kosong, dan baris kosong pertama membawa
-/// [totalKg] = jumlah KG dari [size] data valid yang membentuk kelompok
-/// itu. Batas DICATAT saat scan berlangsung (lihat
+/// disisipkan 1 baris kosong, dan baris kosong itu membawa [totalKg] =
+/// jumlah KG dari [size] data valid yang membentuk kelompok itu.
+/// [size] = jumlah data valid pembentuk kelompok (dipakai saat batas
+/// dicatat; di export selalu hanya 1 baris kosong per kelompok, bukan
+/// [size] baris — perintah pengguna 4 Des 2026).
+/// Batas DICATAT saat scan berlangsung (lihat
 /// ScanSessionData.registerScanned), bukan dihitung ulang dari awal tiap
 /// export — jadi bila pengaturan jumlah data per kelompok diubah, batas
 /// lama tetap di posisi semula dan penghitungan baru mulai dari batas
@@ -24,6 +27,8 @@ class SpasiBreak {
   final int afterIndex;
 
   /// Jumlah baris kosong yang disisipkan (= interval saat batas terbentuk).
+  /// DIPAKAI sebagai jumlah data valid pembentuk kelompok; di export
+  /// selalu hanya 1 baris kosong per kelompok (perintah 4 Des 2026).
   final int size;
 
   /// Jumlah KG dari data valid yang membentuk kelompok ini.
@@ -107,8 +112,10 @@ class ScanSessionData {
     List<SpasiBreak>? spasiBreaks,
     this.spasiScannedSinceBreak = 0,
     this.spasiPendingKg = 0,
+    List<int>? scanOrder,
   })  : createdAt = createdAt ?? DateTime.now(),
-        spasiBreaks = spasiBreaks ?? [];
+        spasiBreaks = spasiBreaks ?? [],
+        scanOrder = scanOrder ?? [];
 
   final String fileName;
   final String primaryKey;
@@ -116,8 +123,39 @@ class ScanSessionData {
   final List<String> columns;
   final List<ScanItem> items;
 
-  /// Spasi: 0 = mati; N = sisipkan N baris kosong setiap N data valid.
+  /// Spasi: 0 = mati; N = setiap N data valid dipisahkan 1 baris kosong
+  /// di export (perintah 4 Des 2026; sebelumnya N baris kosong).
   int spasiInterval;
+
+  /// Urutan scan: indeks item (di [items]) sesuai urutan pertama kali
+  /// tiap item berhasil discan. Dipakai export supaya data yang sudah
+  /// discan tampil di ATAS berurutan sesuai urutan scan (perintah
+  /// 4 Des 2026), bukan urutan file. Disimpan di JSON sesi supaya tetap
+  /// benar setelah aplikasi ditutup-dibuka. Dihapus saat Reset.
+  final List<int> scanOrder;
+
+  /// Item yang sudah discan, diurutkan sesuai urutan scan ([scanOrder]).
+  /// Item yang sudah discan tapi tidak ada di [scanOrder] (mis. sesi
+  /// lama sebelum fitur ini ada) diletakkan sesudahnya, urutan file.
+  List<ScanItem> get scannedInScanOrder {
+    final ordered = <ScanItem>[];
+    final seen = <int>{};
+    for (final idx in scanOrder) {
+      if (idx < 0 || idx >= items.length || seen.contains(idx)) continue;
+      seen.add(idx);
+      if (items[idx].scanned) ordered.add(items[idx]);
+    }
+    for (var i = 0; i < items.length; i++) {
+      if (items[i].scanned && !seen.contains(i)) ordered.add(items[i]);
+    }
+    return ordered;
+  }
+
+  /// Catat urutan scan satu item (dipanggil untuk scan baru, bukan
+  /// duplikat). Bila item sudah tercatat, tidak ditambah dua kali.
+  void recordScanOrder(int itemIndex) {
+    if (!scanOrder.contains(itemIndex)) scanOrder.add(itemIndex);
+  }
 
   /// Batas spasi yang sudah terbentuk saat scan berlangsung (Opsi B).
   /// Diurutkan berdasarkan afterIndex saat export.
@@ -130,12 +168,14 @@ class ScanSessionData {
   double spasiPendingKg;
 
   /// Catat satu data valid yang baru discan (item ke-[itemIndex] dengan
-  /// berat [kg]). Bila jumlah sejak batas terakhir mencapai
-  /// [spasiInterval], bentuk batas baru setelah item ini. Dipanggil HANYA
-  /// untuk scan baru (bukan duplikat). Bila interval diubah di tengah
-  /// jalan, ambang yang dipakai adalah interval TERBARU — batas lama
-  /// tetap tersimpan apa adanya (Opsi B).
+  /// berat [kg]). Urutan scan selalu dicatat (walau spasi mati).
+  /// Bila jumlah sejak batas terakhir mencapai [spasiInterval], bentuk
+  /// batas baru setelah item ini. Dipanggil HANYA untuk scan baru
+  /// (bukan duplikat). Bila interval diubah di tengah jalan, ambang
+  /// yang dipakai adalah interval TERBARU — batas lama tetap tersimpan
+  /// apa adanya (Opsi B).
   void registerScanned(int itemIndex, double kg) {
+    recordScanOrder(itemIndex);
     if (spasiInterval <= 0) return;
     spasiScannedSinceBreak++;
     spasiPendingKg += kg;
@@ -150,11 +190,13 @@ class ScanSessionData {
     }
   }
 
-  /// Hapus semua batas spasi + hitungan berjalan (dipakai saat Reset).
+  /// Hapus semua batas spasi + hitungan berjalan + urutan scan
+  /// (dipakai saat Reset).
   void resetSpasi() {
     spasiBreaks.clear();
     spasiScannedSinceBreak = 0;
     spasiPendingKg = 0;
+    scanOrder.clear();
   }
 
   /// Kode sesi 6 karakter (untuk Sesi Bersama).
@@ -187,6 +229,7 @@ class ScanSessionData {
         'spasiBreaks': spasiBreaks.map((e) => e.toJson()).toList(),
         'spasiScannedSinceBreak': spasiScannedSinceBreak,
         'spasiPendingKg': spasiPendingKg,
+        'scanOrder': scanOrder,
         'sessionCode': sessionCode,
         'createdAt': createdAt.toIso8601String(),
       };
@@ -205,6 +248,9 @@ class ScanSessionData {
         ),
         spasiScannedSinceBreak: (j['spasiScannedSinceBreak'] as num?)?.toInt() ?? 0,
         spasiPendingKg: (j['spasiPendingKg'] as num?)?.toDouble() ?? 0,
+        scanOrder: List<int>.from(
+          ((j['scanOrder'] as List? ?? []).map((e) => (e as num).toInt())),
+        ),
         sessionCode: (j['sessionCode'] ?? '').toString(),
         createdAt: DateTime.tryParse((j['createdAt'] ?? '').toString()) ?? DateTime.now(),
       );
@@ -249,6 +295,22 @@ MatchResult matchCode(ScanSessionData session, String code, {String? targetGroup
 String targetGroupOf(ScanItem item) {
   if (item.group.isNotEmpty) return item.group;
   return item.secondaryCode ?? '';
+}
+
+/// Urutan tampil daftar Hasil & export (perintah 4 Des 2026): data yang
+/// sudah discan di ATAS sesuai urutan scan ([ScanSessionData.scanOrder]),
+/// data yang belum discan di BAWAH sesuai urutan file asli. Dipakai
+/// BERSAMA oleh tab Hasil dan export supaya urutannya selalu sama.
+/// Bila [targetGroup] diisi, hanya item dalam grup target itu.
+/// Filter lain (status, pencarian) diterapkan sesudahnya oleh pemanggil
+/// tanpa mengubah urutan ini.
+List<ScanItem> orderedResultItems(ScanSessionData session, {String? targetGroup}) {
+  bool inGroup(ScanItem e) =>
+      targetGroup == null || targetGroupOf(e) == targetGroup;
+  final scanned = session.scannedInScanOrder.where(inGroup).toList();
+  final unscanned =
+      session.items.where((e) => !e.scanned && inGroup(e)).toList();
+  return [...scanned, ...unscanned];
 }
 
 /// Daftar nilai target grup unik, terurut (yang kosong tidak ikut).

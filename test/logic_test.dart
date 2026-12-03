@@ -4,7 +4,9 @@ import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 import 'package:barcode_scanner_apk/excel_io.dart';
+import 'package:barcode_scanner_apk/export_save.dart';
 import 'package:barcode_scanner_apk/models.dart';
+import 'package:csv/csv.dart';
 import 'package:excel/excel.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -364,7 +366,7 @@ void main() {
     expect(rows[1][4], '2.500');
   });
 
-  test('spasi: baris kosong membawa jumlah KG kelompoknya (perintah 2)', () {
+  test('spasi: 1 baris kosong membawa jumlah KG kelompoknya (perintah 2, diubah 4 Des 2026)', () {
     final s = _spasiSession();
     for (var i = 0; i < 4; i++) {
       s.items[i].scanned = true;
@@ -374,13 +376,19 @@ void main() {
     expect(s.spasiBreaks[0].totalKg, closeTo(3.7, 0.001));
     expect(s.spasiBreaks[1].totalKg, closeTo(7, 0.001));
     final rows = _exportRows(exportResultsXlsx(s));
-    // header, TO1, TO2, kosong(KG 3.70), kosong, TO3, TO4, kosong(KG 7), kosong, pemisah.
+    // Layout baru: header, TO1, TO2, 1 kosong(KG 3.70), TO3, TO4,
+    // 1 kosong(KG 7), 1 kosong pemisah, TO5, TO6, 1 kosong(KG 2).
+    expect(rows.length, 11);
     expect(rows[3][0], '');
     expect(rows[3][1], '3.70');
-    expect(rows[4][0], '');
+    expect(rows[6][0], '');
+    expect(rows[6][1], '7');
     expect(rows[7][0], '');
-    expect(rows[7][1], '7');
-    expect(rows[8][0], '');
+    expect(rows[7][1], '');
+    expect(rows[8][0], 'TO5');
+    expect(rows[9][0], 'TO6');
+    expect(rows[10][0], '');
+    expect(rows[10][1], '2');
   });
 
   test('spasi Opsi B: ubah interval setelah scan, batas lama tetap (perintah 14)', () {
@@ -401,16 +409,19 @@ void main() {
     expect(s.spasiBreaks[1].size, 3);
     expect(s.spasiBreaks[1].afterIndex, 4);
     final rows = _exportRows(exportResultsXlsx(s));
-    // header + 6 data + 2 kosong + 3 kosong (TO6 belum discan -> belum klop).
-    expect(rows.length, 12);
+    // Layout baru (1 baris kosong per kelompok): header, TO1, TO2,
+    // 1 kosong(KG 2), TO3, TO4, TO5, 1 kosong(KG 3), 1 kosong pemisah,
+    // TO6, 1 kosong(KG 1). TO6 belum discan -> CGK belum klop.
+    expect(rows.length, 11);
     expect(rows[3][0], '');
     expect(rows[3][1], '2');
-    expect(rows[4][0], '');
-    expect(rows[5][0], 'TO3');
+    expect(rows[4][0], 'TO3');
+    expect(rows[7][0], '');
+    expect(rows[7][1], '3');
     expect(rows[8][0], '');
-    expect(rows[8][1], '3');
+    expect(rows[9][0], 'TO6');
     expect(rows[10][0], '');
-    expect(rows[11][0], 'TO6');
+    expect(rows[10][1], '1');
   });
 
   test('batas spasi Opsi B tersimpan di JSON sesi', () {
@@ -426,14 +437,24 @@ void main() {
     expect(restored.spasiBreaks.first.totalKg, closeTo(3.7, 0.001));
   });
 
-  test('pemisah kelompok hanya bila kelompok klop (perintah 3)', () {
+  test('pemisah kelompok hanya bila kelompok klop, 1 baris per kelompok (perintah 3, diubah 4 Des 2026)', () {
     final s = sampleSession(); // CGK, BTH, CGK.
     s.items[0].scanned = true;
     s.items[2].scanned = true;
     final rows = _exportRows(exportResultsXlsx(s));
+    // Layout baru: header, TO1, TO3 (urutan scan = urutan file di sini),
+    // 1 pemisah CGK di akhir bagian sudah-scan, 1 kosong pemisah,
+    // Siti (belum scan), 1 kosong(KG 1.20).
+    expect(rows.length, 7);
     final separators =
         rows.where((r) => r[0].startsWith('--- Total Kelompok')).map((r) => r[0]).toList();
-    expect(separators, ['--- Total Kelompok CGK ---', '--- Total Kelompok CGK ---']);
+    expect(separators, ['--- Total Kelompok CGK ---']);
+    expect(rows[3][0], '--- Total Kelompok CGK ---');
+    expect(rows[3][3], 'Total CGK: 5.50 KG');
+    expect(rows[4][0], '');
+    expect(rows[5][0], 'TO202609277486B');
+    expect(rows[6][0], '');
+    expect(rows[6][3], '1.20');
     expect(rows.any((r) => r[0].contains('BTH')), isFalse);
   });
 
@@ -446,6 +467,269 @@ void main() {
     expect(isGroupComplete(s, 'CGK'), isTrue);
     expect(isGroupComplete(s, 'BTH'), isFalse);
     expect(isGroupComplete(s, 'TIDAK-ADA'), isFalse);
+  });
+
+  // ---------------------------------------------------------------
+  // Perintah 4 Des 2026 — urutan scan di atas, spasi 1 baris,
+  // belum-scan di bawah + jumlah KG, autosave
+  // ---------------------------------------------------------------
+
+  test('urutan scan: data sudah scan di atas sesuai urutan scan (R1)', () {
+    final s = sampleSession(); // Budi CGK, Siti BTH, Agus CGK.
+    // Scan Agus dulu, lalu Budi (bukan urutan file).
+    s.items[2].scanned = true;
+    s.registerScanned(2, 3);
+    s.items[0].scanned = true;
+    s.registerScanned(0, 2.5);
+    final rows = _exportRows(exportResultsXlsx(s));
+    // header, Agus, Budi, 1 pemisah CGK klop (item CGK 0 & 2 sudah discan),
+    // 1 kosong pemisah, Siti, 1 kosong(KG 1.20).
+    expect(rows.length, 7);
+    expect(rows[1][0], 'TO202609277487C');
+    expect(rows[2][0], 'TO202609277485A');
+    expect(rows[3][0], '--- Total Kelompok CGK ---');
+    expect(rows[4][0], '');
+    expect(rows[5][0], 'TO202609277486B');
+    expect(rows[6][0], '');
+    expect(rows[6][3], '1.20');
+    // Urutan scan tetap benar setelah simpan-muat JSON.
+    final restored = sessionFromJson(sessionToJson(s))!;
+    expect(restored.scanOrder, [2, 0]);
+    final rows2 = _exportRows(exportResultsXlsx(restored));
+    expect(rows2[1][0], 'TO202609277487C');
+    expect(rows2[2][0], 'TO202609277485A');
+  });
+
+  test('orderedResultItems: sudah scan di atas (urutan scan), belum scan di bawah (urutan file)', () {
+    final s = sampleSession(); // Budi CGK, Siti BTH, Agus CGK.
+    s.items[2].scanned = true;
+    s.registerScanned(2, 3);
+    s.items[0].scanned = true;
+    s.registerScanned(0, 2.5);
+    expect(
+      orderedResultItems(s).map((e) => e.code).toList(),
+      ['TO202609277487C', 'TO202609277485A', 'TO202609277486B'],
+    );
+    // Filter kelompok: aturannya sama di dalam kelompok.
+    expect(
+      orderedResultItems(s, targetGroup: 'CGK').map((e) => e.code).toList(),
+      ['TO202609277487C', 'TO202609277485A'],
+    );
+    expect(
+      orderedResultItems(s, targetGroup: 'BTH').map((e) => e.code).toList(),
+      ['TO202609277486B'],
+    );
+    // Tanpa scanOrder (sesi lama): sudah scan tetap di atas, urutan file.
+    final s2 = sampleSession();
+    s2.items[2].scanned = true;
+    s2.items[0].scanned = true;
+    expect(
+      orderedResultItems(s2).map((e) => e.code).toList(),
+      ['TO202609277485A', 'TO202609277487C', 'TO202609277486B'],
+    );
+  });
+
+  test('daftar Hasil & export memakai urutan yang sama (helper bersama)', () {
+    final s = sampleSession();
+    s.items[2].scanned = true;
+    s.registerScanned(2, 3);
+    s.items[0].scanned = true;
+    s.registerScanned(0, 2.5);
+    final orderedCodes = orderedResultItems(s).map((e) => e.code).toList();
+    // Baris data di export (lewati header, baris kosong, pemisah klop)
+    // harus berurutan sama persis dengan daftar Hasil.
+    final exportedCodes = exportResultsRows(s)
+        .skip(1)
+        .map((r) => r[0])
+        .where((c) => c.startsWith('TO'))
+        .toList();
+    expect(exportedCodes, orderedCodes);
+  });
+
+  test('scanOrder tersimpan di JSON sesi & dihapus saat Reset (R1)', () {
+    final s = sampleSession();
+    s.items[2].scanned = true;
+    s.registerScanned(2, 3);
+    s.items[0].scanned = true;
+    s.registerScanned(0, 2.5);
+    final restored = sessionFromJson(sessionToJson(s))!;
+    expect(restored.scanOrder, [2, 0]);
+    expect(
+      restored.scannedInScanOrder.map((e) => e.code).toList(),
+      ['TO202609277487C', 'TO202609277485A'],
+    );
+    // Duplikat tidak tercatat dua kali.
+    restored.registerScanned(2, 3);
+    expect(restored.scanOrder, [2, 0]);
+    restored.resetSpasi();
+    expect(restored.scanOrder, isEmpty);
+    expect(restored.spasiBreaks, isEmpty);
+  });
+
+  test('spasi 15: 1 baris kosong tiap 15 data valid (perintah pengguna)', () {
+    final s = buildSession(
+      fileName: 'spasi15.xlsx',
+      table: ParsedTable(
+        columns: ['TO NUMBER', 'KG', 'kelompok'],
+        rows: List.generate(
+          16,
+          (i) => {'TO NUMBER': 'TO${i + 1}', 'KG': '1', 'kelompok': 'CGK'},
+        ),
+      ),
+      primaryKey: 'TO NUMBER',
+      spasiInterval: 15,
+    );
+    for (var i = 0; i < 16; i++) {
+      s.items[i].scanned = true;
+      s.registerScanned(i, 1);
+    }
+    expect(s.spasiBreaks.length, 1);
+    expect(s.spasiBreaks.first.size, 15);
+    final rows = _exportRows(exportResultsXlsx(s));
+    // header + 15 data + 1 kosong(KG 15) + TO16 + 1 pemisah CGK klop.
+    expect(rows.length, 19);
+    expect(rows[16][0], '');
+    expect(rows[16][1], '15');
+    expect(rows[17][0], 'TO16');
+    expect(rows[18][0], '--- Total Kelompok CGK ---');
+    expect(rows[18][1], 'Total CGK: 16 KG');
+  });
+
+  test('belum scan di bawah + pemisah + jumlah KG (R3)', () {
+    final s = sampleSession();
+    s.items[1].scanned = true; // Siti (BTH) saja yang discan.
+    final rows = _exportRows(exportResultsXlsx(s));
+    // header, Siti, 1 pemisah BTH klop (BTH hanya berisi Siti),
+    // 1 kosong pemisah, Budi, Agus, 1 kosong(KG 5.50).
+    expect(rows.length, 7);
+    expect(rows[1][0], 'TO202609277486B');
+    expect(rows[2][0], '--- Total Kelompok BTH ---');
+    expect(rows[3][0], '');
+    expect(rows[4][0], 'TO202609277485A');
+    expect(rows[5][0], 'TO202609277487C');
+    expect(rows[6][0], '');
+    expect(rows[6][3], '5.50');
+    // Hanya BTH yang klop; CGK belum selesai.
+    final separators =
+        rows.where((r) => r[0].startsWith('--- Total Kelompok')).map((r) => r[0]).toList();
+    expect(separators, ['--- Total Kelompok BTH ---']);
+  });
+
+  test('kasus tepi: semua sudah scan — tanpa bagian belum scan (R5)', () {
+    final s = sampleSession();
+    for (var i = 0; i < 3; i++) {
+      s.items[i].scanned = true;
+      s.registerScanned(i, parseWeight(s.items[i].row['KG']!));
+    }
+    final rows = _exportRows(exportResultsXlsx(s));
+    // header + 3 data (urutan scan = urutan file) + pemisah BTH + CGK.
+    expect(rows.length, 6);
+    expect(rows[1][0], 'TO202609277485A');
+    expect(rows[4][0], '--- Total Kelompok BTH ---');
+    expect(rows[5][0], '--- Total Kelompok CGK ---');
+    // Tidak ada baris kosong sama sekali.
+    expect(rows.skip(1).any((r) => r.every((c) => c.isEmpty)), isFalse);
+  });
+
+  test('kasus tepi: belum ada yang scan (R5)', () {
+    final s = sampleSession();
+    final rows = _exportRows(exportResultsXlsx(s));
+    // header + 3 data urutan file + 1 kosong(KG 6.70). Tanpa pemisah
+    // kosong di awal dan tanpa pemisah klop.
+    expect(rows.length, 5);
+    expect(rows[1][0], 'TO202609277485A');
+    expect(rows[2][0], 'TO202609277486B');
+    expect(rows[3][0], 'TO202609277487C');
+    expect(rows[4][0], '');
+    expect(rows[4][3], '6.70');
+  });
+
+  test('kasus tepi: spasi mati — bagian sudah scan tanpa baris kosong spasi (R5)', () {
+    final s = buildSession(
+      fileName: 'spasi-mati.xlsx',
+      table: ParsedTable(
+        columns: ['TO NUMBER', 'KG', 'kelompok'],
+        rows: [
+          {'TO NUMBER': 'TO1', 'KG': '2.5', 'kelompok': 'CGK'},
+          {'TO NUMBER': 'TO2', 'KG': '1.2', 'kelompok': 'CGK'},
+          {'TO NUMBER': 'TO3', 'KG': '3', 'kelompok': 'CGK'},
+          {'TO NUMBER': 'TO4', 'KG': '4', 'kelompok': 'CGK'},
+          {'TO NUMBER': 'TO5', 'KG': '1', 'kelompok': 'CGK'},
+          {'TO NUMBER': 'TO6', 'KG': '1', 'kelompok': 'CGK'},
+        ],
+      ),
+      primaryKey: 'TO NUMBER',
+      spasiInterval: 0,
+    );
+    for (var i = 0; i < 3; i++) {
+      s.items[i].scanned = true;
+      s.registerScanned(i, double.parse(s.items[i].row['KG']!.replaceAll(',', '.')));
+    }
+    final rows = _exportRows(exportResultsXlsx(s));
+    // header, TO1, TO2, TO3, 1 kosong pemisah, TO4, TO5, TO6, 1 kosong(KG 6).
+    expect(rows.length, 9);
+    expect(rows[1][0], 'TO1');
+    expect(rows[3][0], 'TO3');
+    expect(rows[4][0], '');
+    expect(rows[4][1], '');
+    expect(rows[5][0], 'TO4');
+    expect(rows[8][0], '');
+    expect(rows[8][1], '6');
+  });
+
+  test('spasi fallback: tanpa batas tercatat, dihitung dari data sudah scan', () {
+    final s = _spasiSession(); // interval 2, tanpa registerScanned.
+    s.items[0].scanned = true;
+    s.items[1].scanned = true;
+    s.items[2].scanned = true;
+    final rows = _exportRows(exportResultsXlsx(s));
+    // header, TO1, TO2, 1 kosong(KG 3.70), TO3, 1 kosong pemisah,
+    // TO4, TO5, TO6, 1 kosong(KG 6).
+    expect(rows.length, 10);
+    expect(rows[3][1], '3.70');
+    expect(rows[9][1], '6');
+  });
+
+  test('CSV layout sama dengan XLSX (R6)', () {
+    final s = _spasiSession();
+    for (var i = 0; i < 4; i++) {
+      s.items[i].scanned = true;
+      s.registerScanned(i, double.parse(s.items[i].row['KG']!.replaceAll(',', '.')));
+    }
+    final xlsxRows = _exportRows(exportResultsXlsx(s));
+    final csvRows = const CsvToListConverter(shouldParseNumbers: false)
+        .convert(exportResultsCsv(s))
+        .map((r) => r.map((c) => c.toString()).toList())
+        .toList();
+    expect(csvRows, xlsxRows);
+  });
+
+  test('autosave: nama file bertimestamp (R7)', () {
+    expect(
+      autosaveExportFileName('hasil-scan', 'xlsx', DateTime(2026, 12, 4, 5, 30, 15)),
+      'hasil-scan-20261204-053015.xlsx',
+    );
+    expect(
+      autosaveExportFileName('reject', 'csv', DateTime(2026, 1, 2, 3, 4, 5)),
+      'reject-20260102-030405.csv',
+    );
+  });
+
+  test('autosave: simpan file ke folder dokumen (R7)', () async {
+    final dir = await Directory.systemTemp.createTemp('autosave-test-');
+    try {
+      final bytes = Uint8List.fromList(utf8.encode('isi-test'));
+      final file = await saveExportToDocuments(
+        'hasil-scan-20261204-053015.xlsx',
+        bytes,
+        directory: dir,
+      );
+      expect(file.path, '${dir.path}/hasil-scan-20261204-053015.xlsx');
+      expect(await file.exists(), isTrue);
+      expect(await file.readAsString(), 'isi-test');
+    } finally {
+      await dir.delete(recursive: true);
+    }
   });
 
   // ---------------------------------------------------------------
@@ -691,3 +975,4 @@ String _stylesOf(Uint8List bytes) {
   final file = archive.files.firstWhere((f) => f.name == 'xl/styles.xml');
   return utf8.decode(file.content as List<int>);
 }
+

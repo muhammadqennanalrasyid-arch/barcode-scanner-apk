@@ -1,4 +1,3 @@
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
@@ -6,6 +5,7 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../excel_io.dart';
+import '../export_save.dart';
 import '../main.dart';
 import '../models.dart';
 import '../store.dart';
@@ -169,7 +169,7 @@ class _RejectMenuScreenState extends State<RejectMenuScreen> {
           const SizedBox(height: 8),
           Row(
             children: [
-              Expanded(child: StatCard(label: 'Reject Hari Ini', value: '${anterajaTrips.length}')), 
+              Expanded(child: StatCard(label: 'Reject Hari Ini', value: '${anterajaTrips.length}')),
               Expanded(child: StatCard(label: 'Total PCS', value: '$anterajaPcs')),
               Expanded(child: StatCard(label: 'Total SMU', value: '$anterajaSmus')),
             ],
@@ -186,7 +186,7 @@ class _RejectMenuScreenState extends State<RejectMenuScreen> {
           const SizedBox(height: 8),
           Row(
             children: [
-              Expanded(child: StatCard(label: 'Reject Hari Ini', value: '${scTrips.length}')), 
+              Expanded(child: StatCard(label: 'Reject Hari Ini', value: '${scTrips.length}')),
               Expanded(child: StatCard(label: 'Total PCS', value: '$scPcs')),
               Expanded(child: StatCard(label: 'Total Resi', value: '${scPkgs.length}')),
             ],
@@ -236,7 +236,8 @@ class _RejectMenuScreenState extends State<RejectMenuScreen> {
   }
 
   /// Export reject ke Excel/CSV mengikuti filter yang sedang aktif
-  /// (perintah 4: data diexport sesuai filter).
+  /// (perintah 4: data diexport sesuai filter). Autosave + pop-up
+  /// "Buka Hasil Export" (perintah 4 Des 2026).
   Future<void> _exportReject(BuildContext context, String ext) async {
     final state = context.read<AppState>();
     final rows = rejectExportRows(
@@ -250,20 +251,13 @@ class _RejectMenuScreenState extends State<RejectMenuScreen> {
       return;
     }
     try {
-      final date = todayIso();
-      final name = 'reject-$date.$ext';
+      final name = autosaveExportFileName('reject', ext);
       final bytes = ext == 'xlsx'
           ? exportRejectXlsx(rows)
           : utf8Bytes(exportRejectCsv(rows));
-      final path = await FilePicker.platform.saveFile(
-        dialogTitle: 'Simpan export reject',
-        fileName: name,
-        bytes: bytes,
-      );
+      final file = await saveExportToDocuments(name, bytes);
       if (!context.mounted) return;
-      if (path != null) {
-        showSnack(context, 'Export reject tersimpan: $path');
-      }
+      await showExportSavedDialog(context, fileName: name, filePath: file.path);
     } catch (e) {
       if (context.mounted) showSnack(context, 'Gagal mengekspor: $e', error: true);
     }
@@ -696,8 +690,8 @@ class _AddRejectAnterajaScreenState extends State<AddRejectAnterajaScreen> {
                 Expanded(
                   child: OutlinedButton(
                     onPressed: () => Navigator.pop(context),
-                    child: const Text('Batal'),                  ),
-
+                    child: const Text('Batal'),
+                  ),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -1397,7 +1391,8 @@ class _EditPackageDialogState extends State<_EditPackageDialog> {
             DropdownButtonFormField<String>(
               initialValue: _status,
               decoration: const InputDecoration(labelText: 'Status', border: OutlineInputBorder()),
-              items: rejectStatuses                  .map((s) => DropdownMenuItem(value: s, child: Text(s)))
+              items: rejectStatuses
+                  .map((s) => DropdownMenuItem(value: s, child: Text(s)))
                   .toList(),
               onChanged: (v) => setState(() => _status = v ?? 'sedang diproses'),
             ),
@@ -1702,7 +1697,8 @@ class SicepatScreen extends StatelessWidget {
 
   /// Export reject SiCepat (perintah 5): kolom paling kiri adalah
   /// "Tanggal Export" (tanggal hari export). Setiap export dicatat ke
-  /// riwayat supaya bisa dibuka kembali (perintah 5/6).
+  /// riwayat supaya bisa dibuka kembali (perintah 5/6). Autosave +
+  /// pop-up "Buka Hasil Export" (perintah 4 Des 2026).
   Future<void> _exportSicepat(BuildContext context, String ext) async {
     final state = context.read<AppState>();
     final rows = rejectExportRows(state.reject, courier: 'sicepat');
@@ -1713,16 +1709,11 @@ class SicepatScreen extends StatelessWidget {
     }
     try {
       final date = todayIso();
-      final name = 'reject-sicepat-$date.$ext';
+      final name = autosaveExportFileName('reject-sicepat', ext);
       final bytes = ext == 'xlsx'
           ? exportRejectXlsx(rows, exportDate: date)
           : utf8Bytes(exportRejectCsv(rows, exportDate: date));
-      final path = await FilePicker.platform.saveFile(
-        dialogTitle: 'Simpan export reject SiCepat',
-        fileName: name,
-        bytes: bytes,
-      );
-      if (path == null) return;
+      final file = await saveExportToDocuments(name, bytes);
       await state.addSicepatExport(
         SicepatExportRecord(
           id: newId(),
@@ -1732,7 +1723,7 @@ class SicepatScreen extends StatelessWidget {
         ),
       );
       if (context.mounted) {
-        showSnack(context, 'Export SiCepat tersimpan: $path');
+        await showExportSavedDialog(context, fileName: name, filePath: file.path);
       }
     } catch (e) {
       if (context.mounted) showSnack(context, 'Gagal mengekspor: $e', error: true);
@@ -1873,15 +1864,10 @@ class SicepatHistoryDetailScreen extends StatelessWidget {
       final bytes = ext == 'xlsx'
           ? exportRejectXlsx(record.rows, exportDate: exportDate)
           : utf8Bytes(exportRejectCsv(record.rows, exportDate: exportDate));
-      final path = await FilePicker.platform.saveFile(
-        dialogTitle: 'Simpan ulang export SiCepat',
-        fileName: record.fileName.endsWith('.$ext')
-            ? record.fileName
-            : 'reject-sicepat-$exportDate.$ext',
-        bytes: bytes,
-      );
-      if (path != null && context.mounted) {
-        showSnack(context, 'Tersimpan: $path');
+      final name = autosaveExportFileName('reject-sicepat', ext);
+      final file = await saveExportToDocuments(name, bytes);
+      if (context.mounted) {
+        await showExportSavedDialog(context, fileName: name, filePath: file.path);
       }
     } catch (e) {
       if (context.mounted) showSnack(context, 'Gagal menyimpan: $e', error: true);
