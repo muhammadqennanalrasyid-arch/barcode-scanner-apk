@@ -1,0 +1,37 @@
+name: barcode_scanner_apk
+description: "APK Android Barcode Scanner ADEK HARIANTO (ScanFlow) — upload Excel/CSV, scan barcode, cocokkan data, menu Reject SPX & SiCepat, sesi bersama. Data tersimpan lokal di perangkat, tanpa login."
+publish_to: "none"
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.9.0 <4.0.0"
+  flutter: ">=3.35.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  provider: ^6.1.2
+  file_picker: ^10.0.0
+  excel: ^4.0.6
+  archive: ^3.6.1
+  csv: ^6.0.0
+  mobile_scanner: ^7.0.0
+  shared_preferences: ^2.5.3
+  path_provider: ^2.1.5
+  audioplayers: ^6.4.0
+  flutter_tts: ^4.0.0
+  wakelock_plus: ^1.2.0
+  url_launcher: ^6.3.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/contoh-data.xlsx
+    - assets/contoh-data.csv
+    - assets/sounds/beep_match.wav
+    - assets/sounds/beep_nomatch.wav
