@@ -1,40 +1,52 @@
 import 'package:flutter/material.dart';
 
-/// Panduan Penggunaan (meniru /panduan di web): 15 bagian + FAQ 13 soal.
+/// Panduan Penggunaan: 20 bagian + FAQ 20 soal.
+/// Isi disesuaikan dengan fitur/label tombol yang BENAR-BENAR ada di APK
+/// ini (perintah 16) — fitur yang belum tersedia dinyatakan jujur.
 class GuideScreen extends StatelessWidget {
   const GuideScreen({super.key});
 
   static const _sections = <String, String>{
     '1. Panduan Dasar':
-        'Aplikasi ini mencocokkan kode hasil scan (barcode) dengan data Excel/CSV yang diupload. Upload dulu, lalu scan. Hasilnya: COCOK (hijau) atau TIDAK COCOK (merah).',
+        'Aplikasi ini mencocokkan kode hasil scan (barcode) dengan data Excel/CSV yang diupload. Upload dulu, lalu scan. Hasilnya: COCOK (hijau) atau TIDAK COCOK (merah). Semua data tersimpan lokal di HP — aplikasi ini TIDAK perlu login dan TIDAK perlu internet.',
     '2. Memulai':
-        'Buka tab Upload → ketuk area upload → pilih file .xlsx atau .csv dari HP → pilih kolom kunci utama (dan kunci kedua bila perlu) → ketuk "Mulai Scan Data".',
+        'Buka tab Upload → ketuk area upload → pilih file .xlsx atau .csv dari HP → pilih kolom kunci utama (dan kunci kedua bila perlu) → atur Spasi bila perlu → ketuk "Mulai Scan Data".',
     '3. Alur Lengkap':
         'Upload file → pilih kunci → mulai scan → arahkan kamera ke barcode atau ketik kode manual lalu ketuk Cek → lihat kartu hasil → cek ringkasan di tab Hasil → ekspor bila selesai.',
     '4. Panduan Spasi':
-        'Spasi menyisipkan baris kosong di file ekspor. "Mati" berarti tanpa spasi. "Spasi (N)" berarti setiap N data valid disisipkan N baris kosong di ekspor.',
+        'Spasi menyisipkan baris kosong di file ekspor. "Mati" berarti tanpa spasi. "Spasi (N)" berarti setiap N data valid disisipkan N baris kosong di ekspor, dan baris kosong pertama tiap kelompok berisi JUMLAH KG dari N data valid itu di kolom KG.',
     '5. Contoh Spasi (2)':
-        'Dengan Spasi (2): setelah 2 data valid, disisipkan 2 baris kosong, lalu lanjut data berikutnya. Berguna supaya hasil ekspor mudah dibaca per kelompok.',
-    '6. Panduan Sesi':
-        'Buat Sesi Baru dari data yang sudah diupload — aplikasi memberi kode sesi 6 karakter. Sesi dipakai supaya satu perangkat scan dan perangkat lain memantau.',
-    '7. Monitor Sesi':
-        'Di tab Sesi, masukkan KODE SESI lalu ketuk Gabung. Monitor hanya melihat progress dan hasil, tidak bisa mengubah data.',
-    '8. Komunikasi Sesi':
-        'Di v1 APK ini, chat sesi belum tersedia. Koordinasi dengan tim dilakukan di luar aplikasi (mis. WhatsApp).',
-    '9. Ekspor & Reset':
-        'Di tab Hasil, ketuk "Ekspor Excel" untuk menyimpan .xlsx berisi semua kolom + kolom Status (Sudah Scan / Belum Scan) + baris total KG per kelompok. "Reset" menghapus semua status scan, data tetap ada.',
-    '10. Fitur REJECT':
-        'Menu Reject mencatat barang reject SPX (per slot 1–8: SMU → TO → Resi) dan SiCepat (Resi langsung). Laporan bisa dibagikan ke WhatsApp atau disalin.',
-    '11. Fitur yang Belum Tersedia':
-        'Sinkronisasi sesi antar perangkat secara real-time, chat sesi, dan video-call belum tersedia di v1. Sesi hanya tersimpan di perangkat ini.',
-    '12. Tips & Trik':
-        'Pastikan cahaya cukup saat scan kamera. Bila barcode sulit dibaca kamera, ketik kodenya secara manual. Upload ulang akan menghapus data & hasil scan sebelumnya, jadi ekspor dulu bila perlu.',
-    '13. Suara & Voice':
+        'Dengan Spasi (2): setelah 2 data valid, disisipkan 2 baris kosong; baris kosong pertama berisi jumlah KG kedua data itu. Lalu lanjut data berikutnya. Berguna supaya hasil ekspor mudah dibaca per kelompok.',
+    '6. Aturan Spasi Opsi B':
+        'Bila jumlah data per kelompok diubah SETELAH scan berjalan: kelompok dan pemisah lama TETAP di posisi semula (tidak bergeser). Penghitungan kelompok baru mulai dari baris kosong terakhir yang sudah terbentuk, dan mengikuti pengaturan terbaru. Contoh: tadinya Spasi (2), lalu diubah ke Spasi (5) — kelompok lama yang terbentuk dengan 2 data tetap, kelompok berikutnya dihitung 5 data.',
+    '7. Membaca Kelompok & Total KG':
+        'Di tab Hasil ada bagian "Ringkasan kelompok": satu kartu per kelompok berisi nama kelompok, jumlah data, jumlah sudah scan, dan total KG. Ketuk kartu untuk memfilter daftar ke kelompok itu saja. Di tab Scan ada dropdown "Pilih Group Target" untuk memfokuskan scan ke satu kelompok saja. Bila satu kelompok sudah klop (semua datanya sudah discan), otomatis muncul 1 baris pemisah berisi total KG kelompok itu — di daftar Hasil maupun di file export.',
+    '8. Panduan Sesi':
+        'Buat Sesi Baru dari data yang sudah diupload — aplikasi memberi kode sesi 6 karakter. PENTING: di versi ini sesi HANYA tersimpan di perangkat ini. Sesi antar perangkat secara real-time, monitor jarak jauh, chat, dan video-call BELUM tersedia (ditunda).',
+    '9. Monitor Sesi':
+        'Di tab Sesi, masukkan KODE SESI lalu ketuk Gabung. Monitor hanya melihat progress dan hasil di perangkat yang sama, tidak bisa mengubah data. Monitor dari perangkat lain belum bisa di versi ini.',
+    '10. Komunikasi Sesi':
+        'Chat sesi dan video-call belum tersedia di versi ini. Koordinasi dengan tim dilakukan di luar aplikasi (mis. WhatsApp).',
+    '11. Ekspor & Reset':
+        'Di tab Hasil, ketuk "Ekspor Excel" untuk menyimpan .xlsx berisi semua kolom + kolom Status (Sudah Scan / Belum Scan) + baris kosong spasi (baris kosong pertama berisi jumlah KG kelompok) + baris pemisah kelompok yang sudah klop. Kolom KG di export sama persis dengan data upload (digit dan titik dipertahankan). "Reset" menghapus semua status scan (termasuk batas spasi yang terbentuk), data tetap ada.',
+    '12. Fitur REJECT':
+        'Menu Reject mencatat barang reject ANTERAJA (per slot 1–8: SMU → TO → Resi) dan SiCepat (SMU → TO → Resi). Setiap resi mencatat: tanggal, nomor resi, nomor TO, nomor SMU, kurir, alasan, status (sedang diproses / sudah dikembalikan / dikirim ulang / lainnya), petugas, dan catatan. Resi bisa ditambah manual atau lewat Scan Cepat (kamera) langsung ke TO yang sedang dibuka; resi yang sama di TO yang sama ditolak dengan pesan duplikat. Cari resi/TO/SMU/tanggal/kurir dan filter kurir + status di menu Reject. Export reject ke Excel dan CSV mengikuti filter yang aktif; export SiCepat menambahkan kolom "Tanggal Export" di paling kiri, dan setiap export SiCepat tercatat di menu Riwayat supaya bisa dibuka kembali. Laporan bisa dibagikan ke WhatsApp atau disalin.',
+    '13. Riwayat Export SiCepat':
+        'Di menu SiCepat, ketuk "Riwayat" untuk melihat daftar export yang sudah dilakukan (tanggal export, jumlah baris, nama file). Ketuk satu riwayat untuk membuka kembali isinya persis seperti saat diexport, dan simpan ulang ke .xlsx atau .csv bila perlu.',
+    '14. Fitur yang Belum Tersedia':
+        'Sinkronisasi sesi antar perangkat secara real-time, monitor jarak jauh, chat sesi, dan video-call belum tersedia di versi ini. Sesi hanya tersimpan di perangkat ini.',
+    '15. Tips & Trik':
+        'Pastikan cahaya cukup saat scan kamera. Bila barcode sulit dibaca kamera, ketik kodenya secara manual. Upload ulang akan menghapus data & hasil scan sebelumnya, jadi ekspor dulu bila perlu. Periksa data sebelum menyelesaikan proses: pastikan jumlah data, total KG, dan kelompok sudah sesuai di tab Hasil sebelum export atau reset.',
+    '16. Suara & Voice':
         'COCOK: beep tinggi + getar kuat. Duplikat (kode sudah pernah discan): voice "sudah pernah scan". TIDAK COCOK: voice "salah bang" + bunyi rendah pendek. Semua bisa dimatikan terpisah di Pengaturan.',
-    '14. Layar Selalu Hidup':
+    '17. Layar Selalu Hidup':
         'Selama aplikasi dibuka, layar HP tidak mati sendiri (berguna saat menunggu scan). Bisa dimatikan di Pengaturan. Saat aplikasi ditutup/berpindah, layar kembali normal.',
-    '15. Data & Privasi':
-        'Semua data tersimpan lokal di perangkat. Tidak ada akun, tidak ada login, dan data tidak dikirim ke server mana pun.',
+    '18. Data & Privasi':
+        'Semua data tersimpan lokal di perangkat. Tidak ada akun, tidak ada login, dan data tidak dikirim ke server mana pun. Satu-satunya yang butuh internet adalah tombol WhatsApp di menu Reject (membuka WhatsApp untuk mengirim laporan).',
+    '19. Pemecahan Masalah':
+        'Kamera tidak terbuka: periksa izin Kamera aplikasi di Pengaturan HP, lalu tekan "Mulai Scan" lagi. Upload gagal "custom numFmtId": file Excel dari WPS/ekspor lain kadang formatnya tidak standar — aplikasi sudah membersihkannya otomatis; bila tetap gagal, buka file di Excel lalu simpan ulang sebagai .xlsx baru. File .xls lama tidak didukung — simpan ulang sebagai .xlsx atau .csv. Kode tidak cocok: periksa huruf besar-kecil dan spasi (pencocokan exact). Resi reject duplikat: resi yang sama di TO yang sama tidak disimpan dua kali — periksa apakah resi itu sudah ada di TO tersebut.',
+    '20. Peringatan: Periksa Data Sebelum Selesai':
+        'Sebelum menekan Reset atau upload ulang, periksa dulu di tab Hasil: jumlah data, jumlah sudah scan, total KG, dan ringkasan tiap kelompok. Reset menghapus semua status scan dan batas spasi yang terbentuk — data tetap ada, tapi progres scan harus diulang dari awal. Upload ulang menghapus data & hasil scan sebelumnya.',
   };
 
   static const _faq = <String, String>{
@@ -47,23 +59,37 @@ class GuideScreen extends StatelessWidget {
     'Apakah huruf besar-kecil berpengaruh?':
         'Ya. Pencocokan exact: huruf besar-kecil dan spasi ikut dihitung. "TO123" berbeda dengan "to123".',
     'Apa itu Spasi?':
-        'Pengaturan baris kosong di file ekspor. "Mati" = tanpa spasi. "Spasi (N)" = setiap N data valid disisipkan N baris kosong.',
+        'Pengaturan baris kosong di file ekspor. "Mati" = tanpa spasi. "Spasi (N)" = setiap N data valid disisipkan N baris kosong; baris kosong pertama berisi jumlah KG dari N data itu.',
+    'Apa itu aturan Opsi B?':
+        'Bila jumlah data per kelompok diubah setelah scan berjalan, kelompok dan pemisah lama tetap di posisi semula. Kelompok baru dihitung mulai dari baris kosong terakhir yang sudah terbentuk, mengikuti pengaturan terbaru.',
+    'Apa itu Pilih Group Target?':
+        'Dropdown di tab Scan untuk memfokuskan scan ke satu kelompok (mis. satu nomor LT). Counter dan pencocokan hanya berlaku untuk kelompok itu; pilih "Semua Grup" untuk kembali ke semua data.',
+    'Bagaimana cara membaca ringkasan kelompok?':
+        'Di tab Hasil, tiap kartu kelompok menampilkan nama kelompok, jumlah data, jumlah sudah scan, dan total KG. Ketuk kartu untuk memfilter daftar ke kelompok itu. Kelompok yang sudah klop (semua discan) berlabel "Selesai" dan mendapat baris pemisah.',
     'Bagaimana cara membuat / gabung sesi?':
-        'Upload data, lalu buka tab Sesi — kode sesi 6 karakter tampil otomatis. Untuk memantau, masukkan kode itu di "Gabung sebagai Monitor". Di v1, sesi hanya ada di perangkat ini.',
+        'Upload data, lalu buka tab Sesi — kode sesi 6 karakter tampil otomatis. Untuk memantau, masukkan kode itu di "Gabung sebagai Monitor". Di versi ini, sesi hanya ada di perangkat ini; monitor antar perangkat belum tersedia.',
     'Apakah data tersimpan bila aplikasi ditutup?':
         'Ya. Data dan hasil scan tersimpan lokal di perangkat dan tetap ada saat aplikasi dibuka lagi.',
     'Bagaimana cara mengekspor hasil?':
-        'Buka tab Hasil → ketuk "Ekspor Excel" → pilih lokasi penyimpanan. File berisi kolom Status dan total KG per kelompok.',
+        'Buka tab Hasil → ketuk "Ekspor Excel" → pilih lokasi penyimpanan. File berisi kolom Status, jumlah KG di baris kosong spasi, dan pemisah kelompok yang sudah klop.',
+    'Bagaimana cara mengekspor data reject?':
+        'Di menu Reject, atur pencarian/filter bila perlu, lalu ketuk "Export Excel" atau "Export CSV". Kolomnya: Tanggal, Kurir, No SMU, No TO, No Resi, Alasan, Status, Petugas, Catatan. Untuk SiCepat, export menambahkan kolom "Tanggal Export" di paling kiri dan tercatat di Riwayat.',
+    'Di mana riwayat export SiCepat?':
+        'Di menu SiCepat, ketuk tombol "Riwayat". Di sana ada daftar export yang sudah dilakukan; ketuk satu riwayat untuk membuka kembali isinya dan simpan ulang bila perlu.',
     'Kode tidak ditemukan, apa artinya?':
-        'Kode tidak ada di kolom kunci data yang diupload. Aplikasi menampilkan "TIDAK COCOK" dan voice "salah bang". Periksa ejaan/spasi kodenya.',
+        'Kode tidak ada di kolom kunci data yang diupload. Aplikasi menampilkan "TIDAK COCOK" dan voice "salah bang". Periksa ejaan/spasi kodenya. Bila "Pilih Group Target" aktif, kode dari kelompok lain juga TIDAK COCOK.',
+    'Kenapa baris di Hasil ada yang hijau dan ada yang merah?':
+        'Baris hijau = data sudah discan. Baris merah = data belum discan. Begitu discan, baris berubah hijau.',
     'Apakah butuh internet?':
-        'Tidak. Semua fitur v1 bekerja offline. Internet hanya perlu untuk mengunduh APK-nya.',
+        'Tidak. Semua fitur versi ini bekerja offline. Internet hanya perlu untuk mengunduh APK-nya dan untuk tombol WhatsApp di menu Reject.',
     'Bagaimana cara menghapus data?':
-        'Di tab Upload, ketuk "Hapus Data". Untuk menghapus status scan saja (data tetap), pakai tombol "Reset" di tab Hasil.',
+        'Di tab Upload, ketuk "Hapus Data". Untuk menghapus status scan saja (data tetap), pakai tombol "Reset" di tab Hasil. Untuk menghapus semua data reject, pakai "Hapus Semua Data Reject" di menu Reject (dengan konfirmasi).',
     'Apakah ada batas jumlah data?':
         'Tidak ada batas jumlah data di aplikasi ini.',
     'Kenapa layar tidak mati saat aplikasi dibuka?':
         'Itu fitur "Layar selalu hidup" supaya layar tidak redup saat menunggu scan. Bisa dimatikan di Pengaturan (ikon gir).',
+    'Kenapa kamera tidak terbuka?':
+        'Periksa izin Kamera aplikasi di Pengaturan HP dan aktifkan, lalu tekan "Mulai Scan" lagi. Bila izin ditolak, aplikasi menampilkan pesan dan kamera tidak bisa dibuka.',
   };
 
   @override
