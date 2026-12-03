@@ -398,3 +398,467 @@ Map<String, double> weightPerTargetGroup(ScanSessionData session) {
 double parseWeight(String raw) {
   final cleaned = raw.trim().replaceAll(',', '.').replaceAll(RegExp(r'[^0-9.\-]'), '');
   return double.tryParse(cleaned) ?? 0;
+
+}
+
+/// Total KG per kelompok (untuk baris pemisah ekspor).
+Map<String, double> weightPerGroup(ScanSessionData session) {
+  final map = <String, double>{};
+  for (final item in session.items) {
+    final w = parseWeight(item.row['KG'] ?? item.row['kg'] ?? '');
+    map[item.group] = (map[item.group] ?? 0) + w;
+  }
+  return map;
+}
+
+/// Kode sesi 6 karakter acak (huruf+angka).
+String generateSessionCode() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  final rnd = Random.secure();
+  return List.generate(6, (_) => chars[rnd.nextInt(chars.length)]).join();
+}
+
+String sessionToJson(ScanSessionData s) => jsonEncode(s.toJson());
+
+ScanSessionData? sessionFromJson(String raw) {
+  try {
+    return ScanSessionData.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+  } catch (_) {
+    return null;
+  }
+}
+
+/// ---------------------------------------------------------------------------
+/// Model data REJECT (ANTERAJA & SiCepat — perintah 4)
+/// ---------------------------------------------------------------------------
+
+/// Status reject yang sah (perintah 4).
+const List<String> rejectStatuses = [
+  'sedang diproses',
+  'sudah dikembalikan',
+  'dikirim ulang',
+  'lainnya',
+];
+
+/// Normalisasi jenis kurir. Perintah 4 memakai ANTERAJA (bukan SPX —
+/// SPX adalah nama di aplikasi web lama); data lama yang tersimpan dengan
+/// 'spx' dimigrasikan otomatis ke 'anteraja' saat dibaca, jadi data
+/// pengguna tidak hilang.
+String normalizeCourierType(String v) {
+  final t = v.trim().toLowerCase();
+  if (t == 'spx' || t == 'shopee express' || t == 'anteraja') return 'anteraja';
+  if (t == 'sicepat' || t == 'si cepat') return 'sicepat';
+  return t;
+}
+
+/// Label kurir untuk tampilan & export.
+String courierLabel(String type) {
+  final t = normalizeCourierType(type);
+  if (t == 'anteraja') return 'ANTERAJA';
+  if (t == 'sicepat') return 'SICEPAT';
+  return t.toUpperCase();
+}
+
+class RejectTrip {
+  RejectTrip({
+    required this.id,
+    required this.courierType, // 'anteraja' atau 'sicepat'
+    required this.date, // yyyy-MM-dd
+    this.slot,
+    required this.title,
+  });
+
+  final String id;
+  final String courierType;
+  final String date;
+  final int? slot; // 1-8, hanya ANTERAJA
+  final String title;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'courierType': courierType,
+        'date': date,
+        'slot': slot,
+        'title': title,
+      };
+
+  factory RejectTrip.fromJson(Map<String, dynamic> j) => RejectTrip(
+        id: (j['id'] ?? '').toString(),
+        courierType: normalizeCourierType((j['courierType'] ?? 'anteraja').toString()),
+        date: (j['date'] ?? '').toString(),
+        slot: (j['slot'] as num?)?.toInt(),
+        title: (j['title'] ?? '').toString(),
+      );
+}
+
+class RejectSmu {
+  RejectSmu({
+    required this.id,
+    required this.tripId,
+    required this.destination,
+    required this.smuNumber,
+  });
+
+  final String id;
+  final String tripId;
+  final String destination;
+  final String smuNumber;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'tripId': tripId,
+        'destination': destination,
+        'smuNumber': smuNumber,
+      };
+
+  factory RejectSmu.fromJson(Map<String, dynamic> j) => RejectSmu(
+        id: (j['id'] ?? '').toString(),
+        tripId: (j['tripId'] ?? '').toString(),
+        destination: (j['destination'] ?? '').toString(),
+        smuNumber: (j['smuNumber'] ?? '').toString(),
+      );
+}
+
+class RejectTo {
+  RejectTo({required this.id, required this.smuId, required this.toNumber});
+
+  final String id;
+  final String smuId;
+  final String toNumber;
+
+  Map<String, dynamic> toJson() => {'id': id, 'smuId': smuId, 'toNumber': toNumber};
+
+  factory RejectTo.fromJson(Map<String, dynamic> j) => RejectTo(
+        id: (j['id'] ?? '').toString(),
+        smuId: (j['smuId'] ?? '').toString(),
+        toNumber: (j['toNumber'] ?? '').toString(),
+      );
+}
+
+class RejectPackage {
+  RejectPackage({
+    required this.id,
+    this.toId,
+    required this.tripId,
+    required this.destination,
+    required this.resiNumber,
+    required this.pcs,
+    required this.description,
+    this.reason = '',
+    this.status = 'sedang diproses',
+    this.officer = '',
+    this.note = '',
+    this.createdDate = '',
+  });
+
+  final String id;
+  final String? toId; // null untuk SiCepat (tanpa hierarki TO)
+  final String tripId;
+  final String destination;
+  final String resiNumber;
+  final int pcs;
+
+  /// Keterangan lama (sebelum v1.0.4 dipakai sebagai alasan).
+  /// Disimpan terus untuk kompatibilitas; saat membuat/mengedit resi,
+  /// description selalu disamakan dengan [reason].
+  final String description;
+
+  /// Alasan reject (teks bebas, perintah 4).
+  final String reason;
+
+  /// Status reject: 'sedang diproses' / 'sudah dikembalikan' /
+  /// 'dikirim ulang' / 'lainnya'.
+  final String status;
+
+  /// Nama petugas yang menangani reject.
+  final String officer;
+
+  /// Catatan tambahan.
+  final String note;
+
+  /// Tanggal resi dibuat (yyyy-MM-dd).
+  final String createdDate;
+
+  /// Alasan yang ditampilkan: field baru, jatuh ke description lama.
+  String get reasonOrDescription => reason.isNotEmpty ? reason : description;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'toId': toId,
+        'tripId': tripId,
+        'destination': destination,
+        'resiNumber': resiNumber,
+        'pcs': pcs,
+        'description': description,
+        'reason': reason,
+        'status': status,
+        'officer': officer,
+        'note': note,
+        'createdDate': createdDate,
+      };
+
+  factory RejectPackage.fromJson(Map<String, dynamic> j) => RejectPackage(
+        id: (j['id'] ?? '').toString(),
+        toId: j['toId']?.toString(),
+        tripId: (j['tripId'] ?? '').toString(),
+        destination: (j['destination'] ?? '').toString(),
+        resiNumber: (j['resiNumber'] ?? '').toString(),
+        pcs: (j['pcs'] as num?)?.toInt() ?? 0,
+        description: (j['description'] ?? '').toString(),
+        reason: (j['reason'] ?? j['description'] ?? '').toString(),
+        status: (j['status'] ?? 'sedang diproses').toString(),
+        officer: (j['officer'] ?? '').toString(),
+        note: (j['note'] ?? '').toString(),
+        createdDate: (j['createdDate'] ?? '').toString(),
+      );
+}
+
+class RejectData {
+  RejectData({
+    List<RejectTrip>? trips,
+    List<RejectSmu>? smus,
+    List<RejectTo>? tos,
+    List<RejectPackage>? packages,
+  })  : trips = trips ?? [],
+        smus = smus ?? [],
+        tos = tos ?? [],
+        packages = packages ?? [];
+
+  final List<RejectTrip> trips;
+  final List<RejectSmu> smus;
+  final List<RejectTo> tos;
+  final List<RejectPackage> packages;
+
+  Map<String, dynamic> toJson() => {
+        'trips': trips.map((e) => e.toJson()).toList(),
+        'smus': smus.map((e) => e.toJson()).toList(),
+        'tos': tos.map((e) => e.toJson()).toList(),
+        'packages': packages.map((e) => e.toJson()).toList(),
+      };
+
+  factory RejectData.fromJson(Map<String, dynamic> j) => RejectData(
+        trips: List<RejectTrip>.from(
+          (j['trips'] as List? ?? []).map((e) => RejectTrip.fromJson(e as Map<String, dynamic>)),
+        ),
+        smus: List<RejectSmu>.from(
+          (j['smus'] as List? ?? []).map((e) => RejectSmu.fromJson(e as Map<String, dynamic>)),
+        ),
+        tos: List<RejectTo>.from(
+          (j['tos'] as List? ?? []).map((e) => RejectTo.fromJson(e as Map<String, dynamic>)),
+        ),
+        packages: List<RejectPackage>.from(
+          (j['packages'] as List? ?? [])
+              .map((e) => RejectPackage.fromJson(e as Map<String, dynamic>)),
+        ),
+      );
+
+  factory RejectData.empty() => RejectData();
+}
+
+/// Satu baris export reject (perintah 4): Tanggal, Kurir, No SMU, No TO,
+/// No Resi, Alasan, Status, Petugas, Catatan.
+class RejectExportRow {
+  const RejectExportRow({
+    required this.date,
+    required this.courier,
+    required this.smu,
+    required this.to,
+    required this.resi,
+    required this.reason,
+    required this.status,
+    required this.officer,
+    required this.note,
+    this.packageId = '',
+  });
+
+  final String date;
+  final String courier;
+  final String smu;
+  final String to;
+  final String resi;
+  final String reason;
+  final String status;
+  final String officer;
+  final String note;
+
+  /// ID paket asal (untuk edit/hapus dari hasil pencarian; tidak diexport).
+  final String packageId;
+
+  List<String> get cells => [date, courier, smu, to, resi, reason, status, officer, note];
+
+  Map<String, dynamic> toJson() => {
+        'date': date,
+        'courier': courier,
+        'smu': smu,
+        'to': to,
+        'resi': resi,
+        'reason': reason,
+        'status': status,
+        'officer': officer,
+        'note': note,
+        'packageId': packageId,
+      };
+
+  factory RejectExportRow.fromJson(Map<String, dynamic> j) => RejectExportRow(
+        date: (j['date'] ?? '').toString(),
+        courier: (j['courier'] ?? '').toString(),
+        smu: (j['smu'] ?? '').toString(),
+        to: (j['to'] ?? '').toString(),
+        resi: (j['resi'] ?? '').toString(),
+        reason: (j['reason'] ?? '').toString(),
+        status: (j['status'] ?? '').toString(),
+        officer: (j['officer'] ?? '').toString(),
+        note: (j['note'] ?? '').toString(),
+        packageId: (j['packageId'] ?? '').toString(),
+      );
+}
+
+/// Ratakan data reject menjadi baris export, dengan filter opsional
+/// (kurir, status, pencarian resi/TO/SMU/tanggal/kurir). Urutan: trip
+/// terbaru dulu, lalu urutan input resi.
+List<RejectExportRow> rejectExportRows(
+  RejectData data, {
+  String? courier,
+  String? status,
+  String? query,
+}) {
+  final trips = data.trips.toList()..sort((a, b) => b.date.compareTo(a.date));
+  final q = (query ?? '').trim().toLowerCase();
+  final rows = <RejectExportRow>[];
+  for (final trip in trips) {
+    if (courier != null && trip.courierType != courier) continue;
+    final smus = data.smus.where((s) => s.tripId == trip.id).toList();
+    final smuById = {for (final s in smus) s.id: s};
+    final tos = data.tos.where((t) => smuById.containsKey(t.smuId)).toList();
+    final toById = {for (final t in tos) t.id: t};
+    for (final p in data.packages.where((p) => p.tripId == trip.id)) {
+      if (status != null && p.status != status) continue;
+      final to = p.toId == null ? null : toById[p.toId];
+      final smu = to == null ? null : smuById[to.smuId];
+      final row = RejectExportRow(
+        date: trip.date,
+        courier: courierLabel(trip.courierType),
+        smu: smu?.smuNumber ?? '',
+        to: to?.toNumber ?? '',
+        resi: p.resiNumber,
+        reason: p.reasonOrDescription,
+        status: p.status,
+        officer: p.officer,
+        note: p.note,
+        packageId: p.id,
+      );
+      if (q.isNotEmpty) {
+        final hay = [row.date, row.courier, row.smu, row.to, row.resi]
+            .join(' ')
+            .toLowerCase();
+        if (!hay.contains(q)) continue;
+      }
+      rows.add(row);
+    }
+  }
+  return rows;
+}
+
+/// Jumlah resi reject per kurir (untuk ringkasan).
+Map<String, int> rejectCountByCourier(RejectData data) {
+  final tripCourier = {for (final t in data.trips) t.id: t.courierType};
+  final map = <String, int>{'anteraja': 0, 'sicepat': 0};
+  for (final p in data.packages) {
+    final c = tripCourier[p.tripId];
+    if (c == null) continue;
+    map[c] = (map[c] ?? 0) + 1;
+  }
+  return map;
+}
+
+/// Jumlah resi reject per status (untuk ringkasan).
+Map<String, int> rejectCountByStatus(RejectData data) {
+  final map = <String, int>{for (final s in rejectStatuses) s: 0};
+  for (final p in data.packages) {
+    map[p.status] = (map[p.status] ?? 0) + 1;
+  }
+  return map;
+}
+
+/// Apakah nomor resi sudah ada (duplikat)? Dicari di TO yang sama bila
+/// [toId] diisi, di trip yang sama bila [tripId] diisi, atau di seluruh
+/// data bila keduanya null. Perintah 4: duplikat ditolak, jangan simpan
+/// dua kali.
+bool rejectResiExists(
+  RejectData data, {
+  String? toId,
+  String? tripId,
+  required String resi,
+}) {
+  final r = resi.trim();
+  if (r.isEmpty) return false;
+  return data.packages.any((p) {
+    if (p.resiNumber.trim() != r) return false;
+    if (toId != null) return p.toId == toId;
+    if (tripId != null) return p.tripId == tripId;
+    return true;
+  });
+}
+
+/// Satu catatan riwayat export reject SiCepat (perintah 5/6): tanggal
+/// export, nama file, dan snapshot baris yang diexport supaya riwayat
+/// bisa dibuka kembali persis seperti saat diexport.
+class SicepatExportRecord {
+  SicepatExportRecord({
+    required this.id,
+    required this.exportDate,
+    required this.fileName,
+    required this.rows,
+  });
+
+  /// ID unik catatan.
+  final String id;
+
+  /// Waktu export (ISO 8601).
+  final String exportDate;
+
+  /// Nama file yang disimpan saat export.
+  final String fileName;
+
+  /// Snapshot baris yang diexport.
+  final List<RejectExportRow> rows;
+
+  int get rowCount => rows.length;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'exportDate': exportDate,
+        'fileName': fileName,
+        'rows': rows.map((e) => e.toJson()).toList(),
+      };
+
+  factory SicepatExportRecord.fromJson(Map<String, dynamic> j) =>
+      SicepatExportRecord(
+        id: (j['id'] ?? '').toString(),
+        exportDate: (j['exportDate'] ?? '').toString(),
+        fileName: (j['fileName'] ?? '').toString(),
+        rows: List<RejectExportRow>.from(
+          (j['rows'] as List? ?? []).map(
+            (e) => RejectExportRow.fromJson(e as Map<String, dynamic>),
+          ),
+        ),
+      );
+}
+
+String newId() =>
+    '${DateTime.now().millisecondsSinceEpoch}${Random().nextInt(9999).toString().padLeft(4, '0')}';
+
+String todayIso() {
+  final n = DateTime.now();
+  final m = n.month.toString().padLeft(2, '0');
+  final d = n.day.toString().padLeft(2, '0');
+  return '${n.year}-$m-$d';
+}
+
+String formatDateTime(String? iso) {
+  if (iso == null || iso.isEmpty) return '-';
+  final dt = DateTime.tryParse(iso);
+  if (dt == null) return iso;
+  String two(int v) => v.toString().padLeft(2, '0');
+  return '${two(dt.day)}/${two(dt.month)}/${dt.year} ${two(dt.hour)}:${two(dt.minute)}';
+}
