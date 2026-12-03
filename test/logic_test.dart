@@ -1,5 +1,8 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:archive/archive.dart';
 import 'package:barcode_scanner_apk/excel_io.dart';
 import 'package:barcode_scanner_apk/models.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -123,4 +126,146 @@ void main() {
     expect(matchCode(session, 'TO202609277485A').matched, isTrue);
     expect(matchCode(session, 'KOM.240718.0965').item!.row['Nama'], 'Rudi Hartono');
   });
+
+  test('file dengan numFmtId built-in di <numFmts> (seperti file WPS pengguna) bisa diparse', () async {
+    // Blok <numFmts> persis seperti file asli SLOT_8 pengguna: ID 0, 14, 3
+    // adalah built-in yang dideklarasikan ulang sebagai custom — dulu
+    // melempar "custom numFmtId starts at 164 but found a value of 0".
+    final original = await File('assets/contoh-data.xlsx').readAsBytes();
+    final bad = _mutateXlsx(
+      original,
+      'xl/styles.xml',
+      _stylesOf(original).replaceFirst(
+        '<numFmts count="0"/>',
+        '<numFmts count="3"><numFmt numFmtId="0" formatCode="General"/><numFmt numFmtId="14" formatCode="m/d/yyyy"/><numFmt numFmtId="3" formatCode="#,##0"/></numFmts>',
+      ),
+    );
+    final table = parseXlsx(bad);
+    expect(table.columns, ['TO NUMBER', 'LT Number', 'Nama', 'Alamat', 'KG', 'kelompok']);
+    expect(table.rows.length, 8);
+    expect(table.rows.first['TO NUMBER'], 'TO202609277485A');
+    expect(table.rows.first['KG'], '2.5');
+    final session = buildSession(
+      fileName: 'uji-numfmt.xlsx',
+      table: table,
+      primaryKey: 'TO NUMBER',
+      secondaryKey: 'LT Number',
+    );
+    expect(session.totalWeight, closeTo(20.9, 0.001));
+    expect(matchCode(session, 'KOM.240718.0965').item!.row['Nama'], 'Rudi Hartono');
+  });
+
+  test('numFmt custom >= 164 di <numFmts> tetap dipertahankan', () async {
+    final original = await File('assets/contoh-data.xlsx').readAsBytes();
+    final mixed = _mutateXlsx(
+      original,
+      'xl/styles.xml',
+      _stylesOf(original).replaceFirst(
+        '<numFmts count="0"/>',
+        '<numFmts count="2"><numFmt numFmtId="0" formatCode="General"/><numFmt numFmtId="200" formatCode="0.0%"/></numFmts>',
+      ),
+    );
+    final table = parseXlsx(mixed);
+    expect(table.rows.length, 8);
+    expect(table.rows.first['TO NUMBER'], 'TO202609277485A');
+  });
+
+  test('fallback manual: styles.xml rusak parah tetap bisa diparse', () async {
+    // styles.xml sampah -> Excel.decodeBytes melempar XmlParserException,
+    // parseXlsx harus jatuh ke parser manual dan isinya tetap benar.
+    final original = await File('assets/contoh-data.xlsx').readAsBytes();
+    final broken = _mutateXlsx(original, 'xl/styles.xml', '<<<bukan xml>>>');
+    final table = parseXlsx(broken);
+    expect(table.columns, ['TO NUMBER', 'LT Number', 'Nama', 'Alamat', 'KG', 'kelompok']);
+    expect(table.rows.length, 8);
+    expect(table.rows.first['TO NUMBER'], 'TO202609277485A');
+    expect(table.rows.first['Nama'], 'Budi Santoso');
+    expect(table.rows.first['KG'], '2.5');
+    expect(table.rows[4]['Nama'], 'Rudi Hartono');
+  });
+
+  test('file asli SLOT_8 pengguna bisa diparse & isinya benar', () async {
+    // File asli yang gagal di HP pengguna (15.209 byte, ekspor WPS).
+    // Test ini hanya jalan bila file-nya ada di workspace (../user/files/);
+    // di mesin lain (mis. CI) test dilewati tanpa gagal.
+    final file = File('../user/files/SLOT_8___3_DES_2026_1_vimh.xlsx');
+    if (!await file.exists()) {
+      // File asli hanya ada di workspace ini; di mesin lain test dilewati.
+      return;
+    }
+    final bytes = await file.readAsBytes();
+    final table = parseXlsx(bytes);
+    expect(
+      table.columns,
+      ['DATE', 'SC ORIGIN', 'DESTINATION', 'ID / DRIVER', 'NOPOL', 'TYPE', 'LT Number', 'TO NUMBER', 'P', 'L', 'T', 'kg', 'PCS', 'TRIP'],
+    );
+    expect(table.rows.length, 136);
+    // Baris data pertama: tanggal serial 46093 -> 2026-03-12 (numFmtId 14
+    // tetap dikenali sebagai tanggal setelah sanitasi styles).
+    expect(table.rows.first['DATE'], '2026-03-12');
+    expect(table.rows.first['SC ORIGIN'], 'Medan Amplas DC');
+    expect(table.rows.first['ID / DRIVER'], 'USMAN DEMBELE');
+    expect(table.rows.first['LT Number'], 'LT1QC31RQCGT1');
+    expect(table.rows.first['TO NUMBER'], 'TO20261203NY0KH');
+    final session = buildSession(
+      fileName: 'SLOT_8.xlsx',
+      table: table,
+      primaryKey: 'TO NUMBER',
+      secondaryKey: 'LT Number',
+    );
+    expect(session.total, 136);
+    expect(matchCode(session, 'TO20261203NY0KH').matched, isTrue);
+    expect(matchCode(session, 'TO20261203NY0KH').item!.row['ID / DRIVER'], 'USMAN DEMBELE');
+    expect(matchCode(session, 'LT1QC31RQCGT1').item!.code, 'TO20261203NY0KH');
+
+    // Fallback manual pada file asli: styles.xml dibuat sampah total.
+    // Karena styles hancur, tanggal tidak bisa dikenali (serial 46093
+    // tampil apa adanya) — tapi kode scan tetap benar.
+    final brokenStyles = _mutateXlsx(bytes, 'xl/styles.xml', '<<<bukan xml>>>');
+    final t2 = parseXlsx(brokenStyles);
+    expect(t2.columns, table.columns);
+    expect(t2.rows.length, 136);
+    expect(t2.rows.first['TO NUMBER'], 'TO20261203NY0KH');
+    expect(t2.rows.first['ID / DRIVER'], 'USMAN DEMBELE');
+    expect(t2.rows.first['DATE'], '46093');
+
+    // Fallback manual dengan styles masih utuh: styles dibuat gagal di
+    // pustaka lewat numFmtId non-angka — tanggal tetap dikenali.
+    final badId = _mutateXlsx(
+      bytes,
+      'xl/styles.xml',
+      _stylesOf(bytes).replaceFirst(
+        '<numFmt numFmtId="0" formatCode="General"/>',
+        '<numFmt numFmtId="abc" formatCode="General"/>',
+      ),
+    );
+    final t3 = parseXlsx(badId);
+    expect(t3.rows.length, 136);
+    expect(t3.rows.first['DATE'], '2026-03-12');
+    expect(t3.rows.first['TO NUMBER'], 'TO20261203NY0KH');
+  });
 }
+
+/// Ganti isi satu entry di dalam zip .xlsx, kembalikan byte file baru.
+Uint8List _mutateXlsx(Uint8List original, String name, String newContent) {
+  final archive = ZipDecoder().decodeBytes(original);
+  final out = Archive();
+  for (final file in archive.files) {
+    if (!file.isFile) continue;
+    if (file.name == name) {
+      final fb = utf8.encode(newContent);
+      out.addFile(ArchiveFile(file.name, fb.length, fb));
+    } else {
+      out.addFile(file);
+    }
+  }
+  return Uint8List.fromList(ZipEncoder().encode(out)!);
+}
+
+/// Isi xl/styles.xml dari sebuah file .xlsx (sebagai string).
+String _stylesOf(Uint8List bytes) {
+  final archive = ZipDecoder().decodeBytes(bytes);
+  final file = archive.files.firstWhere((f) => f.name == 'xl/styles.xml');
+  return utf8.decode(file.content as List<int>);
+}
+
