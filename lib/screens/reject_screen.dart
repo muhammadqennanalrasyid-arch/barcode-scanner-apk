@@ -841,11 +841,11 @@ class _SlotDetailScreenState extends State<SlotDetailScreen> {
   String _buildReport(int slot) {
     final r = context.read<AppState>().reject;
     final trips = r.trips.where((t) => t.courierType == 'anteraja' && t.slot == slot).toList();
-    final buf = StringBuffer('LAPORAN REJECT ANTERAJA — SLOT $slot\\n');
+    final buf = StringBuffer('LAPORAN REJECT ANTERAJA — SLOT $slot\n');
     buf.writeln('Tanggal: ${todayIso()}');
     buf.writeln('================================');
     for (final trip in trips) {
-      buf.writeln('\\n${trip.title} (${trip.date})');
+      buf.writeln('\n${trip.title} (${trip.date})');
       final smus = r.smus.where((s) => s.tripId == trip.id);
       for (final smu in smus) {
         buf.writeln('SMU: ${smu.smuNumber} — Tujuan: ${smu.destination}');
@@ -1750,7 +1750,7 @@ class SicepatHistoryScreen extends StatelessWidget {
               child: Padding(
                 padding: EdgeInsets.all(24),
                 child: Text(
-                  'Belum ada riwayat export SiCepat.\\n\\nExport dulu dari menu SiCepat, '
+                  'Belum ada riwayat export SiCepat.\n\nExport dulu dari menu SiCepat, '
                   'riwayatnya akan muncul di sini.',
                   textAlign: TextAlign.center,
                 ),
