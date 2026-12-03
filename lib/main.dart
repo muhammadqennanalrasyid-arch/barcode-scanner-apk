@@ -138,23 +138,32 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               child: const Icon(Icons.qr_code_scanner, color: kNavy, size: 22),
             ),
             const SizedBox(width: 10),
-            const Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'ADEK HARIANTO',
-                  style: TextStyle(fontWeight: FontWeight.w900, fontSize: 17, letterSpacing: 0.5),
-                ),
-                Text(
-                  'BARCODE SCANNER',
-                  style: TextStyle(
-                    color: kYellow,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 11,
-                    letterSpacing: 2,
+            // Judul dibungkus Flexible + ellipsis supaya tidak keluar layar
+            // di HP sempit (perintah 12/15): dua tombol aksi di kanan tetap
+            // muat dan tetap mudah diklik.
+            const Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'ADEK HARIANTO',
+                    overflow: TextOverflow.ellipsis,
+                    maxLines: 1,
+                    style: TextStyle(fontWeight: FontWeight.w900, fontSize: 17, letterSpacing: 0.5),
                   ),
-                ),
-              ],
+                  Text(
+                    'BARCODE SCANNER',
+                    overflow: TextOverflow.ellipsis,
+                    maxLines: 1,
+                    style: TextStyle(
+                      color: kYellow,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 11,
+                      letterSpacing: 2,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ],
         ),
@@ -184,6 +193,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         type: BottomNavigationBarType.fixed,
         selectedItemColor: kNavy,
         unselectedItemColor: Colors.grey.shade600,
+        selectedFontSize: 11,
+        unselectedFontSize: 11,
         selectedLabelStyle: const TextStyle(fontWeight: FontWeight.bold),
         items: const [
           BottomNavigationBarItem(icon: Icon(Icons.upload_file), label: 'Upload'),
@@ -245,10 +256,10 @@ void showSnack(BuildContext context, String message, {bool error = false}) {
 
 Future<bool> confirmDialog(
   BuildContext context, {
-  required String title,
-  required String message,
-  String okLabel = 'Ya',
-}) async {
+    required String title,
+    required String message,
+    String okLabel = 'Ya',
+  }) async {
   final result = await showDialog<bool>(
     context: context,
     builder: (ctx) => AlertDialog(
