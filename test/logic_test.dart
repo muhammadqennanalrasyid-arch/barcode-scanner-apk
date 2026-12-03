@@ -975,3 +975,4 @@ String _stylesOf(Uint8List bytes) {
   final file = archive.files.firstWhere((f) => f.name == 'xl/styles.xml');
   return utf8.decode(file.content as List<int>);
 }
+
