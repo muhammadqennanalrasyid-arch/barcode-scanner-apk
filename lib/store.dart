@@ -36,6 +36,20 @@ class AppState extends ChangeNotifier {
   MatchResult? lastResult;
   DateTime? lastScanAt;
 
+  /// Grup target yang dipilih di tab Scan (null = Semua Grup).
+  /// Tidak disimpan ke file sesi; direset saat upload baru / clear.
+  String? targetGroup;
+
+  /// Item-item dalam grup target yang sedang dipilih (semua bila null).
+  List<ScanItem> get targetItems =>
+      session == null ? [] : itemsInTargetGroup(session!, targetGroup);
+
+  void setTargetGroup(String? value) {
+    if (targetGroup == value) return;
+    targetGroup = value;
+    notifyListeners();
+  }
+
   bool loaded = false;
 
   // -- Pengaturan suara (tiga saklar terpisah) ---------------------------
@@ -128,6 +142,7 @@ class AppState extends ChangeNotifier {
   Future<void> setSession(ScanSessionData s) async {
     session = s;
     lastResult = null;
+    targetGroup = null;
     mySessionCodes = [s.sessionCode];
     monitorCode = '';
     await _saveSession();
@@ -137,6 +152,7 @@ class AppState extends ChangeNotifier {
   Future<void> clearSession() async {
     session = null;
     lastResult = null;
+    targetGroup = null;
     mySessionCodes = [];
     monitorCode = '';
     try {
@@ -151,7 +167,7 @@ class AppState extends ChangeNotifier {
   Future<MatchResult> processScan(String code) async {
     final s = session;
     if (s == null) return MatchResult(code: code);
-    final result = matchCode(s, code);
+    final result = matchCode(s, code, targetGroup: targetGroup);
     lastResult = result;
     lastScanAt = DateTime.now();
 

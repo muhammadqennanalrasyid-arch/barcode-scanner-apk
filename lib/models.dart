@@ -136,20 +136,95 @@ class MatchResult {
 
 /// Pencocokan EXACT, case-sensitive, spasi ikut dihitung (seperti web).
 /// Kunci utama dulu, lalu kunci kedua bila ada.
-MatchResult matchCode(ScanSessionData session, String code) {
-  for (final item in session.items) {
+/// Bila [targetGroup] diisi, hanya item dalam grup target itu yang dicocokkan.
+MatchResult matchCode(ScanSessionData session, String code, {String? targetGroup}) {
+  final items = targetGroup == null
+      ? session.items
+      : session.items.where((e) => targetGroupOf(e) == targetGroup);
+  for (final item in items) {
     if (item.code == code) {
       return MatchResult(code: code, item: item, alreadyScanned: item.scanned);
     }
   }
   if (session.secondaryKey != null) {
-    for (final item in session.items) {
+    for (final item in items) {
       if (item.secondaryCode != null && item.secondaryCode == code) {
         return MatchResult(code: code, item: item, alreadyScanned: item.scanned);
       }
     }
   }
   return MatchResult(code: code);
+}
+
+/// Nilai target grup sebuah item: kolom "kelompok" bila ada, kalau kosong
+/// pakai kunci kedua (secondaryCode, mis. nomor LT). '' = tanpa kelompok.
+/// Definisi ini dipakai bersama di dropdown Scan dan ringkasan Hasil.
+String targetGroupOf(ScanItem item) {
+  if (item.group.isNotEmpty) return item.group;
+  return item.secondaryCode ?? '';
+}
+
+/// Daftar nilai target grup unik, terurut (yang kosong tidak ikut).
+List<String> targetGroups(ScanSessionData session) {
+  final set = <String>{};
+  for (final item in session.items) {
+    final g = targetGroupOf(item);
+    if (g.isNotEmpty) set.add(g);
+  }
+  final list = set.toList()..sort();
+  return list;
+}
+
+/// Item-item dalam satu target grup (null = semua grup).
+List<ScanItem> itemsInTargetGroup(ScanSessionData session, String? targetGroup) {
+  if (targetGroup == null) return session.items;
+  return session.items.where((e) => targetGroupOf(e) == targetGroup).toList();
+}
+
+/// Ringkasan progres satu kelompok target.
+class GroupSummary {
+  const GroupSummary({
+    required this.group,
+    required this.total,
+    required this.scanned,
+    required this.totalWeight,
+  });
+
+  /// Nama kelompok ('' = tanpa kelompok).
+  final String group;
+  final int total;
+  final int scanned;
+  final double totalWeight;
+
+  int get remaining => total - scanned;
+  double get progress => total == 0 ? 0 : scanned / total;
+  bool get isComplete => total > 0 && scanned == total;
+  bool get isStarted => scanned > 0;
+
+  String get statusLabel =>
+      isComplete ? 'Selesai' : (isStarted ? 'Berjalan' : 'Belum Dimulai');
+}
+
+/// Ringkasan per kelompok target, terurut nama kelompok.
+/// Bila semua item tanpa kelompok, tetap ada 1 ringkasan (grup '').
+List<GroupSummary> groupSummaries(ScanSessionData session) {
+  final map = <String, List<ScanItem>>{};
+  for (final item in session.items) {
+    map.putIfAbsent(targetGroupOf(item), () => []).add(item);
+  }
+  final keys = map.keys.toList()..sort();
+  return keys.map((g) {
+    final items = map[g]!;
+    return GroupSummary(
+      group: g,
+      total: items.length,
+      scanned: items.where((e) => e.scanned).length,
+      totalWeight: items.fold<double>(
+        0,
+        (sum, e) => sum + parseWeight(e.row['KG'] ?? e.row['kg'] ?? ''),
+      ),
+    );
+  }).toList();
 }
 
 /// Parse berat: "2.5", "2,5", " 3 " -> double. Gagal -> 0.
