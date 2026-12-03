@@ -1,0 +1,83 @@
+name: Build APK
+
+# Build APK release (app-release.apk) di setiap push ke main,
+# lalu publikasikan sebagai GitHub Release supaya APK bisa diunduh
+# langsung tanpa login: .../releases/latest/download/app-release.apk
+# SATU push = SATU run = SATU release (tag v1.0.<run_number>).
+# Jangan picu run ganda: jangan push dua kali berurutan tanpa perlu.
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Flutter 3.35.7
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.35.7'
+          channel: stable
+          cache: true
+
+      - name: Flutter doctor
+        run: flutter doctor -v
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Analyze
+        run: flutter analyze
+
+      - name: Test
+        run: flutter test
+
+      - name: Build APK release
+        run: flutter build apk --release
+
+      - name: Periksa APK
+        run: |
+          ls -lh build/app/outputs/flutter-apk/app-release.apk
+          test -s build/app/outputs/flutter-apk/app-release.apk
+
+      - name: Upload artifact APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-release
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publikasikan Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: Barcode Scanner v1.0.${{ github.run_number }}
+          body: |
+            APK Android Barcode Scanner ADEK HARIANTO (ScanFlow) v1.
+
+            Unduh file app-release.apk di bawah, lalu install di HP Android
+            (izinkan "Install dari sumber tidak dikenal" bila diminta).
+
+            Fitur v1: upload Excel/CSV, scan kamera + manual, COCOK/TIDAK COCOK,
+            voice "sudah pernah scan" / "salah bang", beep + getar, hasil &
+            ekspor Excel, sesi bersama (lokal), menu Reject SPX & SiCepat,
+            panduan + FAQ, layar selalu hidup.
+          files: build/app/outputs/flutter-apk/app-release.apk
+          fail_on_unmatched_files: true
