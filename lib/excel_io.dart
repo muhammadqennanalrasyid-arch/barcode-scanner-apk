@@ -425,7 +425,7 @@ bool _isDateNumFmt(int id, Map<int, String> fmtCodes) {
   if (code == null) return false;
   final stripped = code
       .replaceAll(RegExp(r'"[^"]*"'), '')
-      .replaceAll(RegExp(r'\[[^\]]*\]'), '');
+      .replaceAll(RegExp(r'\[[^\]]*\]'), '')
       .toLowerCase();
   return stripped.contains('y') ||
       stripped.contains('m') ||
