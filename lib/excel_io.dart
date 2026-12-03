@@ -119,7 +119,7 @@ String _sanitizeStylesXml(String xml) {
     if (blockMatch == null) return xml; // tidak ada blok / self-closing
     final block = blockMatch.group(0)!;
     final entryRe = RegExp(r'<numFmt\b[^>]*?(?:/>|>.*?</numFmt>)', dotAll: true);
-    final idRe = RegExp('numFmtId\\s*=\\s*[\"\\\'](\\d+)[\"\\\']');
+        final idRe = RegExp('numFmtId\\s*=\\s*["\'](\\d+)["\']');
     var kept = 0;
     final cleaned = block.replaceAllMapped(entryRe, (m) {
       final tag = m.group(0)!;
@@ -133,7 +133,7 @@ String _sanitizeStylesXml(String xml) {
     final withCount = cleaned.replaceFirstMapped(
       RegExp(r'<numFmts\b[^>]*>'),
       (m) => m.group(0)!.replaceAllMapped(
-        RegExp('count\\s*=\\s*[\"\\\']\\d+[\"\\\']'),
+                RegExp('count\\s*=\\s*["\']\\d+["\']'),
         (_) => 'count="$kept"',
       ),
     );
@@ -357,9 +357,9 @@ String? _firstSheetPath(Map<String, String> parts) {
   try {
     final workbookXml = parts['xl/workbook.xml'];
     final relsXml = parts['xl/_rels/workbook.xml.rels'];
-    if (workbookXml == null || relsXml == null) return null;
+              if (workbookXml == null || relsXml == null) return null;
     final sheetMatch = RegExp(
-      '<sheet\\b[^>]*?r:id\\s*=\\s*[\"\\\']([^\"\\\']+)[\"\\\']',
+            '<sheet\\b[^>]*?r:id\\s*=\\s*["\']([^"\']+)["\']',
     ).firstMatch(workbookXml);
     if (sheetMatch == null) return null;
     final rid = sheetMatch.group(1)!;
@@ -515,7 +515,7 @@ int _columnIndex(String ref) {
 
 /// Nilai atribut XML (kutip ganda atau tunggal), atau null bila tak ada.
 String? _attr(String tag, String name) {
-  final m = RegExp('$name\\s*=\\s*[\"\\\']([^\"\\\']*)[\"\\\']').firstMatch(tag);
+    final m = RegExp('$name\\s*=\\s*["\']([^"\']*)["\']').firstMatch(tag);
   return m?.group(1);
 }
 
