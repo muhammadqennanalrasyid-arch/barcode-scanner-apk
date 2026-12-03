@@ -119,7 +119,7 @@ String _sanitizeStylesXml(String xml) {
     if (blockMatch == null) return xml; // tidak ada blok / self-closing
     final block = blockMatch.group(0)!;
     final entryRe = RegExp(r'<numFmt\b[^>]*?(?:/>|>.*?</numFmt>)', dotAll: true);
-    final idRe = RegExp('numFmtId\\s*=\\s*["\'](\\d+)["\']');
+    final idRe = RegExp('numFmtId\\s*=\\s*[\"\\\'](\\d+)[\"\\\']');
     var kept = 0;
     final cleaned = block.replaceAllMapped(entryRe, (m) {
       final tag = m.group(0)!;
@@ -133,7 +133,7 @@ String _sanitizeStylesXml(String xml) {
     final withCount = cleaned.replaceFirstMapped(
       RegExp(r'<numFmts\b[^>]*>'),
       (m) => m.group(0)!.replaceAllMapped(
-        RegExp('count\\s*=\\s*["\']\\d+["\']'),
+        RegExp('count\\s*=\\s*[\"\\\']\\d+[\"\\\']'),
         (_) => 'count="$kept"',
       ),
     );
@@ -159,6 +159,70 @@ ParsedTable parseXlsx(Uint8List bytes) {
   }
 }
 
+/// Teks mentah `<v>` sel angka dari sheet pertama (ref sel -> teks),
+/// untuk mempertahankan penulisan angka persis seperti di file upload
+/// (perintah 8: "2.500" tetap "2.500", "2050.28" tetap "2050.28").
+/// Pustaka excel hanya mengembalikan double sehingga nol di belakang koma
+/// hilang. Sel tanggal (style tanggal) dilewati supaya tetap dibaca
+/// sebagai tanggal oleh pustaka, bukan sebagai serial.
+Map<String, String> _rawNumericCells(Uint8List bytes) {
+  try {
+    final archive = ZipDecoder().decodeBytes(bytes);
+    final parts = <String, String>{};
+    for (final file in archive.files) {
+      if (!file.isFile) continue;
+      if (file.name.startsWith('xl/') && file.name.endsWith('.xml')) {
+        parts[file.name] =
+            utf8.decode(file.content as List<int>, allowMalformed: true);
+      }
+    }
+    final dateStyles = _dateStyleIndexes(parts['xl/styles.xml']);
+    // Bila styles.xml ada tapi tidak terbaca (mis. rusak parah), sel
+    // tanggal tidak bisa dikenali — jangan pakai teks mentah sama sekali,
+    // supaya serial tanggal tetap diformat seperti dulu oleh pustaka
+    // ('46093', bukan '46093.0') dan bukan dikira angka biasa.
+    final stylesXml = parts['xl/styles.xml'];
+    if (stylesXml != null && !stylesXml.contains('<cellXfs')) return {};
+    final sheetXml = parts[_firstSheetPath(parts)] ??
+        parts.entries
+            .firstWhere(
+              (e) => e.key.startsWith('xl/worksheets/'),
+              orElse: () => const MapEntry('', ''),
+            )
+            .value;
+    if (sheetXml.isEmpty) return {};
+    final out = <String, String>{};
+    for (final cellMatch in RegExp(r'<c\b[^>]*?(?:/>|>.*?</c>)', dotAll: true)
+        .allMatches(sheetXml)) {
+      final tag = cellMatch.group(0)!;
+      final ref = _attr(tag, 'r');
+      final type = _attr(tag, 't');
+      if (ref == null || (type != null && type != 'n')) continue;
+      final styleIdx = int.tryParse(_attr(tag, 's') ?? '');
+      if (styleIdx != null && dateStyles.contains(styleIdx)) continue;
+      final vMatch = RegExp(r'<v>(.*?)</v>', dotAll: true).firstMatch(tag);
+      if (vMatch != null && vMatch.group(1)!.isNotEmpty) {
+        out[ref] = vMatch.group(1)!;
+      }
+    }
+    return out;
+  } catch (_) {
+    return {};
+  }
+}
+
+/// Ref sel Excel dari indeks baris/kolom 0-based, mis. (0, 4) -> 'E1'.
+String _cellRef(int rowIndex, int columnIndex) {
+  var col = columnIndex + 1;
+  var letters = '';
+  while (col > 0) {
+    final rem = (col - 1) % 26;
+    letters = String.fromCharCode(65 + rem) + letters;
+    col = (col - 1) ~/ 26;
+  }
+  return '$letters${rowIndex + 1}';
+}
+
 /// Jalur utama parse .xlsx via pustaka excel 4.x.
 ParsedTable _parseXlsxWithLibrary(Uint8List bytes) {
   final excel = Excel.decodeBytes(bytes);
@@ -167,6 +231,10 @@ ParsedTable _parseXlsxWithLibrary(Uint8List bytes) {
   if (sheet == null || sheet.rows.isEmpty) {
     throw const FormatException('File Excel kosong atau tidak bisa dibaca.');
   }
+
+  // Teks angka mentah dari sheet XML (perintah 8): bila ada, pakai itu
+  // supaya penulisan KG persis seperti di file (digit & titik/koma).
+  final rawNums = _rawNumericCells(bytes);
 
   final headerRow = sheet.rows.first;
   final columns = <String>[];
@@ -185,7 +253,20 @@ ParsedTable _parseXlsxWithLibrary(Uint8List bytes) {
     final map = <String, String>{};
     var anyValue = false;
     for (var c = 0; c < columns.length; c++) {
-      final v = c < cells.length && cells[c] != null ? cellString(cells[c]!.value) : '';
+      String v;
+      final cell = c < cells.length ? cells[c] : null;
+      if (cell == null) {
+        v = '';
+      } else {
+        // Sel angka: pakai teks mentah dari XML bila tersedia.
+        final raw = rawNums[_cellRef(cell.rowIndex, cell.columnIndex)];
+        if (raw != null &&
+            (cell.value is DoubleCellValue || cell.value is IntCellValue)) {
+          v = raw;
+        } else {
+          v = cellString(cell.value);
+        }
+      }
       if (v.isNotEmpty) anyValue = true;
       map[columns[c]] = v;
     }
@@ -278,7 +359,7 @@ String? _firstSheetPath(Map<String, String> parts) {
     final relsXml = parts['xl/_rels/workbook.xml.rels'];
     if (workbookXml == null || relsXml == null) return null;
     final sheetMatch = RegExp(
-      '<sheet\\b[^>]*?r:id\\s*=\\s*["\']([^"\']+)["\']',
+      '<sheet\\b[^>]*?r:id\\s*=\\s*[\"\\\']([^\"\\\']+)[\"\\\']',
     ).firstMatch(workbookXml);
     if (sheetMatch == null) return null;
     final rid = sheetMatch.group(1)!;
@@ -383,16 +464,17 @@ String _manualCellValue(
       return v == '1' || v.toLowerCase() == 'true' ? 'true' : 'false';
     case 'e': // sel error
       return '';
-    default: // angka (atau tanpa t)
+    default: // angka (atau tanpa t) — pakai teks mentah apa adanya
+      // (perintah 8: "2.500" tetap "2.500", bukan "2.5").
       if (v.isEmpty) return '';
       if (styleIdx != null && dateStyles.contains(styleIdx)) {
         final serial = double.tryParse(v);
         if (serial != null) return _excelSerialToDate(serial);
       }
-      final num = double.tryParse(v);
-      if (num != null) {
-        return num == num.truncateToDouble() ? num.toInt().toString() : v;
-      }
+      // Angka bulat yang ditulis '46093.0' oleh WPS: tampilkan '46093'
+      // seperti pustaka (cellString). Hanya '.0' persis di akhir yang
+      // dipotong, jadi '2.500' dan '1.20' tetap utuh.
+      if (RegExp(r'^-?\d+\.0$').hasMatch(v)) return v.substring(0, v.length - 2);
       return v;
   }
 }
@@ -433,7 +515,7 @@ int _columnIndex(String ref) {
 
 /// Nilai atribut XML (kutip ganda atau tunggal), atau null bila tak ada.
 String? _attr(String tag, String name) {
-  final m = RegExp('$name\\s*=\\s*["\']([^"\']*)["\']').firstMatch(tag);
+  final m = RegExp('$name\\s*=\\s*[\"\\\']([^\"\\\']*)[\"\\\']').firstMatch(tag);
   return m?.group(1);
 }
 
@@ -549,9 +631,17 @@ ScanSessionData buildSession({
 }
 
 /// Ekspor hasil scan ke .xlsx:
-/// - semua kolom asli + kolom "Status" (Sudah Scan / Belum Scan)
-/// - baris pemisah antar kelompok berisi total KG kelompok di kolom KG
-/// - spasi: setiap N data valid disisipkan N baris kosong (bila aktif)
+/// - semua kolom asli + kolom "Status" (Sudah Scan / Belum Scan); nilai
+///   tiap baris dipakai persis seperti string aslinya dari file upload
+///   (perintah 8 — KG tidak diformat ulang, digit & titik dipertahankan)
+/// - spasi (perintah 2 & Opsi B perintah 14): baris kosong disisipkan
+///   mengikuti batas yang TERCATAT saat scan berlangsung; baris kosong
+///   pertama tiap blok berisi JUMLAH KG dari N data valid pembentuk
+///   kelompok itu di kolom KG. Bila belum ada batas yang terbentuk,
+///   dihitung dengan interval saat ini (seperti dulu).
+/// - pemisah kelompok (perintah 3): bila satu kelompok sudah klop
+///   (semua datanya sudah discan), disisipkan 1 baris pemisah berisi
+///   total KG kelompok itu sebelum kelompok berikutnya.
 Uint8List exportResultsXlsx(ScanSessionData session) {
   final excel = Excel.createExcel();
   final sheet = excel['Hasil Scan'];
@@ -560,11 +650,29 @@ Uint8List exportResultsXlsx(ScanSessionData session) {
   sheet.appendRow(headers.map((h) => TextCellValue(h)).toList());
 
   final kgIndex = session.columns.indexWhere((c) => c.toUpperCase() == 'KG');
-  final groupTotals = weightPerGroup(session);
+  final groupTotals = weightPerTargetGroup(session);
 
-  var validSinceSpasi = 0;
-  String? currentGroup;
-  var firstRow = true;
+  // Batas spasi yang tercatat (Opsi B), diurutkan posisi itemnya.
+  final breaks = session.spasiBreaks.toList()
+    ..sort((a, b) => a.afterIndex.compareTo(b.afterIndex));
+  final breakByIndex = <int, SpasiBreak>{};
+  for (final b in breaks) {
+    breakByIndex.putIfAbsent(b.afterIndex, () => b);
+  }
+  // Belum ada batas yang terbentuk: hitung ulang dengan interval saat ini.
+  final useFallback = breaks.isEmpty && session.spasiInterval > 0;
+  var fallbackCount = 0;
+  var fallbackKg = 0.0;
+
+  void appendSpasiBlock(int size, double totalKg) {
+    for (var i = 0; i < size; i++) {
+      final row = List<String>.filled(headers.length, '');
+      if (i == 0 && kgIndex >= 0) {
+        row[kgIndex] = _fmtKg(totalKg);
+      }
+      sheet.appendRow(row.map((v) => TextCellValue(v)).toList());
+    }
+  }
 
   void appendSeparator(String group) {
     final row = List<String>.filled(headers.length, '');
@@ -576,32 +684,102 @@ Uint8List exportResultsXlsx(ScanSessionData session) {
     sheet.appendRow(row.map((v) => TextCellValue(v)).toList());
   }
 
-  for (final item in session.items) {
-    if (!firstRow && item.group != currentGroup && currentGroup != null) {
-      appendSeparator(currentGroup);
+  String? currentGroup;
+  var firstRow = true;
+
+  for (var i = 0; i < session.items.length; i++) {
+    final item = session.items[i];
+    final group = targetGroupOf(item);
+    if (!firstRow && group != currentGroup && currentGroup != null) {
+      // Kelompok sebelumnya selesai (klop) -> 1 baris pemisah.
+      if (isGroupComplete(session, currentGroup)) {
+        appendSeparator(currentGroup);
+      }
     }
     firstRow = false;
-    currentGroup = item.group;
+    currentGroup = group;
 
     final values = session.columns.map((c) => item.row[c] ?? '').toList()
       ..add(item.scanned ? 'Sudah Scan' : 'Belum Scan');
     sheet.appendRow(values.map((v) => TextCellValue(v)).toList());
 
-    if (session.spasiInterval > 0) {
-      validSinceSpasi++;
-      if (validSinceSpasi >= session.spasiInterval) {
-        validSinceSpasi = 0;
-        for (var i = 0; i < session.spasiInterval; i++) {
-          sheet.appendRow(List.filled(headers.length, TextCellValue('')));
-        }
+    final br = breakByIndex[i];
+    if (br != null) {
+      appendSpasiBlock(br.size, br.totalKg);
+    } else if (useFallback) {
+      fallbackCount++;
+      fallbackKg += parseWeight(item.row['KG'] ?? item.row['kg'] ?? '');
+      if (fallbackCount >= session.spasiInterval) {
+        appendSpasiBlock(session.spasiInterval, fallbackKg);
+        fallbackCount = 0;
+        fallbackKg = 0;
       }
     }
   }
-  if (currentGroup != null) appendSeparator(currentGroup);
+  if (currentGroup != null && isGroupComplete(session, currentGroup)) {
+    appendSeparator(currentGroup);
+  }
 
   final bytes = excel.encode();
   if (bytes == null) throw StateError('Gagal membuat file Excel.');
   return Uint8List.fromList(bytes);
+}
+
+/// Header export reject (perintah 4). Bila [includeExportDate], kolom
+/// "Tanggal Export" (tanggal hari export, perintah 5) di paling kiri.
+List<String> rejectExportHeaders({bool includeExportDate = false}) => [
+      if (includeExportDate) 'Tanggal Export',
+      'Tanggal',
+      'Kurir',
+      'No SMU',
+      'No TO',
+      'No Resi',
+      'Alasan',
+      'Status',
+      'Petugas',
+      'Catatan',
+    ];
+
+/// Ekspor data reject ke .xlsx (perintah 4). Bila [exportDate] diisi,
+/// kolom "Tanggal Export" ditambahkan di paling kiri (perintah 5).
+Uint8List exportRejectXlsx(
+  List<RejectExportRow> rows, {
+  String exportDate = '',
+}) {
+  final excel = Excel.createExcel();
+  final sheet = excel['Reject'];
+  final includeDate = exportDate.isNotEmpty;
+  sheet.appendRow(
+    rejectExportHeaders(includeExportDate: includeDate)
+        .map((h) => TextCellValue(h))
+        .toList(),
+  );
+  for (final row in rows) {
+    final cells = [
+      if (includeDate) exportDate,
+      ...row.cells,
+    ];
+    sheet.appendRow(cells.map((v) => TextCellValue(v)).toList());
+  }
+  final bytes = excel.encode();
+  if (bytes == null) throw StateError('Gagal membuat file Excel.');
+  return Uint8List.fromList(bytes);
+}
+
+/// Ekspor data reject ke .csv (perintah 4), kolom sama dengan .xlsx.
+String exportRejectCsv(
+  List<RejectExportRow> rows, {
+  String exportDate = '',
+}) {
+  final includeDate = exportDate.isNotEmpty;
+  final out = <List<String>>[rejectExportHeaders(includeExportDate: includeDate)];
+  for (final row in rows) {
+    out.add([
+      if (includeDate) exportDate,
+      ...row.cells,
+    ]);
+  }
+  return const ListToCsvConverter().convert(out);
 }
 
 String _fmtKg(double v) {

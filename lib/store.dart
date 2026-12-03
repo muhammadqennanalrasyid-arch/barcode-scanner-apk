@@ -11,6 +11,7 @@ import 'sound.dart';
 
 const _kSessionFile = 'scanflow_session.json';
 const _kRejectFile = 'scanflow_reject.json';
+const _kSicepatHistoryFile = 'scanflow_sicepat_history.json';
 const _kSettingsVoice = 'voice_enabled';
 const _kSettingsSound = 'sound_enabled';
 const _kSettingsVibration = 'vibration_enabled';
@@ -31,6 +32,9 @@ class AppState extends ChangeNotifier {
 
   /// Kode sesi yang sedang dipantau sebagai Monitor ('' = bukan monitor).
   String monitorCode = '';
+
+  /// Riwayat export reject SiCepat (perintah 5/6), terbaru dulu.
+  List<SicepatExportRecord> sicepatHistory = [];
 
   /// Hasil scan terakhir (untuk kartu COCOK / TIDAK COCOK).
   MatchResult? lastResult;
@@ -117,6 +121,16 @@ class AppState extends ChangeNotifier {
       }
     } catch (_) {}
 
+    try {
+      final f = await _file(_kSicepatHistoryFile);
+      if (await f.exists()) {
+        final raw = jsonDecode(await f.readAsString()) as List;
+        sicepatHistory = raw
+            .map((e) => SicepatExportRecord.fromJson(e as Map<String, dynamic>))
+            .toList();
+      }
+    } catch (_) {}
+
     mySessionCodes = session == null ? [] : [session!.sessionCode];
     loaded = true;
     notifyListeners();
@@ -135,6 +149,28 @@ class AppState extends ChangeNotifier {
       final f = await _file(_kRejectFile);
       await f.writeAsString(jsonEncode(reject.toJson()));
     } catch (_) {}
+  }
+
+  /// Simpan satu catatan riwayat export SiCepat (perintah 5/6).
+  Future<void> addSicepatExport(SicepatExportRecord record) async {
+    sicepatHistory.insert(0, record);
+    try {
+      final f = await _file(_kSicepatHistoryFile);
+      await f.writeAsString(
+        jsonEncode(sicepatHistory.map((e) => e.toJson()).toList()),
+      );
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  /// Hapus seluruh riwayat export SiCepat.
+  Future<void> clearSicepatHistory() async {
+    sicepatHistory = [];
+    try {
+      final f = await _file(_kSicepatHistoryFile);
+      if (await f.exists()) await f.delete();
+    } catch (_) {}
+    notifyListeners();
   }
 
   // -- Sesi scan ------------------------------------------------------------
@@ -180,6 +216,13 @@ class AppState extends ChangeNotifier {
     } else {
       result.item!.scanned = true;
       result.item!.scannedAt = DateTime.now().toIso8601String();
+      // Catat batas spasi (Opsi B, perintah 14): hitung data valid yang
+      // baru discan ini; bila mencapai interval, batas terbentuk.
+      final idx = s.items.indexOf(result.item!);
+      s.registerScanned(
+        idx,
+        parseWeight(result.item!.row['KG'] ?? result.item!.row['kg'] ?? ''),
+      );
       // COCOK: beep tinggi + getar kuat.
       await sound.playMatch();
       await _saveSession();
@@ -189,6 +232,7 @@ class AppState extends ChangeNotifier {
   }
 
   /// Hapus semua status scan, data tetap ada (tombol Reset di Hasil).
+  /// Batas spasi yang sudah terbentuk ikut dihapus (scan dimulai dari awal).
   Future<void> resetScanStatus() async {
     final s = session;
     if (s == null) return;
@@ -197,6 +241,7 @@ class AppState extends ChangeNotifier {
       item.scannedAt = null;
       item.scannedBy = null;
     }
+    s.resetSpasi();
     lastResult = null;
     await _saveSession();
     notifyListeners();

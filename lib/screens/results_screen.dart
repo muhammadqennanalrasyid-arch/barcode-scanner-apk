@@ -82,7 +82,7 @@ class _ResultsScreenState extends State<ResultsScreen> {
                   color: kGreen,
                 ),
               ),
-              Expanded(child: StatCard(label: 'Total Data', value: '${session.total}')),
+              Expanded(child: StatCard(label: 'Total Data', value: '${session.total}')), 
               Expanded(
                 child: StatCard(
                   label: 'Total Berat (KG)',
@@ -195,32 +195,7 @@ class _ResultsScreenState extends State<ResultsScreen> {
           const SizedBox(height: 8),
           Text('${items.length} baris ditampilkan', style: const TextStyle(color: Colors.black54)),
           const SizedBox(height: 6),
-          ...items.map(
-            (item) => Card(
-              child: ListTile(
-                leading: Icon(
-                  item.scanned ? Icons.check_circle : Icons.radio_button_unchecked,
-                  color: item.scanned ? kGreen : Colors.grey,
-                ),
-                title: Text(item.code, style: const TextStyle(fontWeight: FontWeight.bold)),
-                subtitle: Text(
-                  [
-                    if (item.group.isNotEmpty) 'Kelompok: ${item.group}',
-                    if ((item.row['KG'] ?? '').isNotEmpty) '${item.row['KG']} KG',
-                    if (item.scannedAt != null) formatDateTime(item.scannedAt),
-                  ].join(' • '),
-                ),
-                trailing: Text(
-                  item.scanned ? 'Sudah Scan' : 'Belum Scan',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold,
-                    color: item.scanned ? kGreen : kOrange,
-                  ),
-                ),
-              ),
-            ),
-          ),
+          ..._buildItemWidgets(items, summaries),
           const SizedBox(height: 12),
           const Text(
             'Ekspor menyertakan kolom Status (Sudah Scan / Belum Scan), baris pemisah '
@@ -230,6 +205,60 @@ class _ResultsScreenState extends State<ResultsScreen> {
         ],
       ),
     );
+  }
+
+  /// Daftar baris hasil dengan pemisah antar kelompok (perintah 3):
+  /// tiap kali kelompok berganti, disisipkan 1 baris pemisah berisi nama
+  /// kelompok, jumlah data, dan total KG-nya. Baris yang sudah discan
+  /// berlatar HIJAU, yang belum berlatar MERAH (perintah 2).
+  List<Widget> _buildItemWidgets(
+    List<ScanItem> items,
+    List<GroupSummary> summaries,
+  ) {
+    final widgets = <Widget>[];
+    String? prevGroup;
+    for (final item in items) {
+      final g = targetGroupOf(item);
+      if (prevGroup != null && g != prevGroup) {
+        final summary = summaries.firstWhere(
+          (s) => s.group == prevGroup,
+          orElse: () => GroupSummary(group: prevGroup!, total: 0, scanned: 0, totalWeight: 0),
+        );
+        widgets.add(_GroupSeparator(summary: summary));
+      }
+      widgets.add(
+        Card(
+          // Perintah 2: sudah discan = hijau, belum = merah.
+          color: item.scanned
+              ? const Color(0xFFE8F5E9)
+              : const Color(0xFFFDECEA),
+          child: ListTile(
+            leading: Icon(
+              item.scanned ? Icons.check_circle : Icons.radio_button_unchecked,
+              color: item.scanned ? kGreen : kRed,
+            ),
+            title: Text(item.code, style: const TextStyle(fontWeight: FontWeight.bold)),
+            subtitle: Text(
+              [
+                if (item.group.isNotEmpty) 'Kelompok: ${item.group}',
+                if ((item.row['KG'] ?? '').isNotEmpty) '${item.row['KG']} KG',
+                if (item.scannedAt != null) formatDateTime(item.scannedAt),
+              ].join(' • '),
+            ),
+            trailing: Text(
+              item.scanned ? 'Sudah Scan' : 'Belum Scan',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.bold,
+                color: item.scanned ? kGreen : kRed,
+              ),
+            ),
+          ),
+        ),
+      );
+      prevGroup = g;
+    }
+    return widgets;
   }
 
   Widget _chip(String label, _Filter value) {
@@ -349,6 +378,59 @@ class _GroupSummaryCard extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// Pemisah antar kelompok di daftar Hasil (perintah 3): 1 baris pemisah
+/// berisi nama kelompok yang baru berakhir, jumlah data, dan total KG.
+/// Bila kelompok itu sudah klop (semua discan), diberi label "Selesai".
+class _GroupSeparator extends StatelessWidget {
+  const _GroupSeparator({required this.summary});
+
+  final GroupSummary summary;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = summary;
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: s.isComplete ? const Color(0xFFE8F5E9) : const Color(0xFFFFF3E0),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: s.isComplete ? kGreen : kOrange,
+          width: 1,
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            s.isComplete ? Icons.check_circle : Icons.layers,
+            color: s.isComplete ? kGreen : kOrange,
+            size: 18,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'Kelompok ${s.group.isEmpty ? 'Tanpa Kelompok' : s.group} '
+              '${s.isComplete ? 'selesai' : ''} • ${s.total} data • '
+              '${s.totalWeight.toStringAsFixed(2)} KG',
+              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+            ),
+          ),
+          if (s.isComplete)
+            const Text(
+              'Selesai',
+              style: TextStyle(
+                color: kGreen,
+                fontWeight: FontWeight.w900,
+                fontSize: 12,
+              ),
+            ),
+        ],
       ),
     );
   }

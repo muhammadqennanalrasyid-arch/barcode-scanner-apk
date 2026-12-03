@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:barcode_scanner_apk/excel_io.dart';
 import 'package:barcode_scanner_apk/models.dart';
+import 'package:excel/excel.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 ScanSessionData sampleSession() {
@@ -338,6 +339,334 @@ void main() {
     expect(t3.rows.first['DATE'], '2026-03-12');
     expect(t3.rows.first['TO NUMBER'], 'TO20261203NY0KH');
   });
+
+  // ---------------------------------------------------------------
+  // Perintah 2/3/8/14 — spasi, pemisah kelompok, KG persis (v1.0.4)
+  // ---------------------------------------------------------------
+
+  test('KG export sama persis dengan upload: "2.500" tetap "2.500" (perintah 8)', () async {
+    final original = await File('assets/contoh-data.xlsx').readAsBytes();
+    final sheetXml = _sheetOf(original);
+    final mutated = _mutateXlsx(
+      original,
+      'xl/worksheets/sheet1.xml',
+      sheetXml.replaceFirst('<v>2.5</v>', '<v>2.500</v>'),
+    );
+    final table = parseXlsx(mutated);
+    expect(table.rows.first['KG'], '2.500');
+    final session = buildSession(
+      fileName: 'uji-kg.xlsx',
+      table: table,
+      primaryKey: 'TO NUMBER',
+      secondaryKey: 'LT Number',
+    );
+    final rows = _exportRows(exportResultsXlsx(session));
+    expect(rows[1][4], '2.500');
+  });
+
+  test('spasi: baris kosong membawa jumlah KG kelompoknya (perintah 2)', () {
+    final s = _spasiSession();
+    for (var i = 0; i < 4; i++) {
+      s.items[i].scanned = true;
+      s.registerScanned(i, double.parse(s.items[i].row['KG']!.replaceAll(',', '.')));
+    }
+    expect(s.spasiBreaks.length, 2);
+    expect(s.spasiBreaks[0].totalKg, closeTo(3.7, 0.001));
+    expect(s.spasiBreaks[1].totalKg, closeTo(7, 0.001));
+    final rows = _exportRows(exportResultsXlsx(s));
+    // header, TO1, TO2, kosong(KG 3.70), kosong, TO3, TO4, kosong(KG 7), kosong, pemisah.
+    expect(rows[3][0], '');
+    expect(rows[3][1], '3.70');
+    expect(rows[4][0], '');
+    expect(rows[7][0], '');
+    expect(rows[7][1], '7');
+    expect(rows[8][0], '');
+  });
+
+  test('spasi Opsi B: ubah interval setelah scan, batas lama tetap (perintah 14)', () {
+    final s = _spasiSession(); // 6 baris, KG 1, kelompok CGK, interval 2.
+    for (var i = 0; i < 2; i++) {
+      s.items[i].scanned = true;
+      s.registerScanned(i, 1);
+    }
+    expect(s.spasiBreaks.length, 1);
+    s.spasiInterval = 3;
+    for (var i = 2; i < 5; i++) {
+      s.items[i].scanned = true;
+      s.registerScanned(i, 1);
+    }
+    expect(s.spasiBreaks.length, 2);
+    expect(s.spasiBreaks[0].size, 2);
+    expect(s.spasiBreaks[0].afterIndex, 1);
+    expect(s.spasiBreaks[1].size, 3);
+    expect(s.spasiBreaks[1].afterIndex, 4);
+    final rows = _exportRows(exportResultsXlsx(s));
+    // header + 6 data + 2 kosong + 3 kosong (TO6 belum discan -> belum klop).
+    expect(rows.length, 12);
+    expect(rows[3][0], '');
+    expect(rows[3][1], '2');
+    expect(rows[4][0], '');
+    expect(rows[5][0], 'TO3');
+    expect(rows[8][0], '');
+    expect(rows[8][1], '3');
+    expect(rows[10][0], '');
+    expect(rows[11][0], 'TO6');
+  });
+
+  test('batas spasi Opsi B tersimpan di JSON sesi', () {
+    final s = sampleSession();
+    s.spasiInterval = 2;
+    s.registerScanned(0, 2.5);
+    s.registerScanned(1, 1.2);
+    expect(s.spasiBreaks.length, 1);
+    final restored = sessionFromJson(sessionToJson(s))!;
+    expect(restored.spasiBreaks.length, 1);
+    expect(restored.spasiBreaks.first.afterIndex, 1);
+    expect(restored.spasiBreaks.first.size, 2);
+    expect(restored.spasiBreaks.first.totalKg, closeTo(3.7, 0.001));
+  });
+
+  test('pemisah kelompok hanya bila kelompok klop (perintah 3)', () {
+    final s = sampleSession(); // CGK, BTH, CGK.
+    s.items[0].scanned = true;
+    s.items[2].scanned = true;
+    final rows = _exportRows(exportResultsXlsx(s));
+    final separators =
+        rows.where((r) => r[0].startsWith('--- Total Kelompok')).map((r) => r[0]).toList();
+    expect(separators, ['--- Total Kelompok CGK ---', '--- Total Kelompok CGK ---']);
+    expect(rows.any((r) => r[0].contains('BTH')), isFalse);
+  });
+
+  test('isGroupComplete: kelompok klop hanya bila semua discan', () {
+    final s = sampleSession();
+    expect(isGroupComplete(s, 'CGK'), isFalse);
+    s.items[0].scanned = true;
+    expect(isGroupComplete(s, 'CGK'), isFalse);
+    s.items[2].scanned = true;
+    expect(isGroupComplete(s, 'CGK'), isTrue);
+    expect(isGroupComplete(s, 'BTH'), isFalse);
+    expect(isGroupComplete(s, 'TIDAK-ADA'), isFalse);
+  });
+
+  // ---------------------------------------------------------------
+  // Perintah 4/5 — Reject ANTERAJA + SiCepat (v1.0.4)
+  // ---------------------------------------------------------------
+
+  test('kurir lama "spx" dimigrasikan ke "anteraja" saat dibaca', () {
+    final data = RejectData.fromJson({
+      'trips': [
+        {'id': 't1', 'courierType': 'spx', 'date': '2026-10-01', 'slot': 1, 'title': 'X'}
+      ],
+      'smus': [],
+      'tos': [],
+      'packages': [],
+    });
+    expect(data.trips.first.courierType, 'anteraja');
+    expect(courierLabel('spx'), 'ANTERAJA');
+    expect(courierLabel('anteraja'), 'ANTERAJA');
+    expect(courierLabel('sicepat'), 'SICEPAT');
+  });
+
+  test('field baru RejectPackage bolak-balik JSON + alasan jatuh ke description lama', () {
+    final p = RejectPackage(
+      id: 'p1',
+      tripId: 't1',
+      destination: 'CGK',
+      resiNumber: 'R1',
+      pcs: 2,
+      description: 'AEROSOL',
+      reason: 'AEROSOL',
+      status: 'dikirim ulang',
+      officer: 'Budi',
+      note: 'cek',
+      createdDate: '2026-10-01',
+    );
+    final back = RejectPackage.fromJson(p.toJson());
+    expect(back.reason, 'AEROSOL');
+    expect(back.status, 'dikirim ulang');
+    expect(back.officer, 'Budi');
+    expect(back.note, 'cek');
+    expect(back.createdDate, '2026-10-01');
+    // Data lama tanpa field baru: alasan jatuh ke description, status default.
+    final legacy = RejectPackage.fromJson({
+      'id': 'p2',
+      'tripId': 't1',
+      'destination': '',
+      'resiNumber': 'R2',
+      'pcs': 1,
+      'description': 'BATERAI',
+    });
+    expect(legacy.reason, 'BATERAI');
+    expect(legacy.status, 'sedang diproses');
+    expect(legacy.officer, '');
+  });
+
+  test('export reject: baris, filter kurir/status, pencarian (perintah 4)', () {
+    final d = _sampleReject();
+    final all = rejectExportRows(d);
+    expect(all.length, 3);
+    expect(all.first.courier, 'ANTERAJA'); // Trip terbaru dulu.
+    expect(all.first.cells, [
+      '2026-10-02',
+      'ANTERAJA',
+      '888-1',
+      'TO1',
+      'RESI1',
+      'AEROSOL',
+      'sedang diproses',
+      'Budi',
+      '',
+    ]);
+    expect(rejectExportRows(d, courier: 'sicepat').length, 1);
+    expect(rejectExportRows(d, status: 'sudah dikembalikan').length, 1);
+    expect(rejectExportRows(d, query: '888-1').length, 2); // p1 & p2 satu SMU.
+    expect(rejectExportRows(d, query: 'SC123').length, 1);
+    expect(rejectExportRows(d, query: '2026-10-01').length, 1);
+    expect(rejectCountByCourier(d), {'anteraja': 2, 'sicepat': 1});
+    final byStatus = rejectCountByStatus(d);
+    expect(byStatus['sedang diproses'], 1);
+    expect(byStatus['dikirim ulang'], 1);
+  });
+
+  test('export reject xlsx/csv: header & tanggal export SiCepat (perintah 4/5)', () {
+    final d = _sampleReject();
+    final rows = rejectExportRows(d, courier: 'sicepat');
+    final xlsx = exportRejectXlsx(rows, exportDate: '2026-10-03');
+    final decoded = _exportRows(xlsx);
+    expect(decoded.first, [
+      'Tanggal Export',
+      'Tanggal',
+      'Kurir',
+      'No SMU',
+      'No TO',
+      'No Resi',
+      'Alasan',
+      'Status',
+      'Petugas',
+      'Catatan',
+    ]);
+    expect(decoded[1][0], '2026-10-03');
+    expect(decoded[1][5], 'SC123');
+    final csv = exportRejectCsv(rows, exportDate: '2026-10-03');
+    expect(csv.startsWith('Tanggal Export,Tanggal,Kurir'), isTrue);
+    expect(csv.contains('SC123'), isTrue);
+    // Tanpa tanggal export: header standar tanpa kolom pertama.
+    expect(exportRejectXlsx(rejectExportRows(d)).isNotEmpty, isTrue);
+    final plain = _exportRows(exportRejectXlsx(rejectExportRows(d)));
+    expect(plain.first.first, 'Tanggal');
+  });
+
+  test('duplikat resi reject ditolak di TO/trip yang sama (perintah 4)', () {
+    final d = _sampleReject();
+    expect(rejectResiExists(d, toId: 'to1', resi: 'RESI1'), isTrue);
+    expect(rejectResiExists(d, toId: 'to1', resi: 'RESI9'), isFalse);
+    expect(rejectResiExists(d, tripId: 't2', resi: 'SC123'), isTrue);
+    expect(rejectResiExists(d, tripId: 't1', resi: 'SC123'), isFalse);
+  });
+
+  test('riwayat export SiCepat bolak-balik JSON', () {
+    final d = _sampleReject();
+    final rec = SicepatExportRecord(
+      id: 'h1',
+      exportDate: '2026-10-03T10:00:00',
+      fileName: 'reject-sicepat-2026-10-03.xlsx',
+      rows: rejectExportRows(d, courier: 'sicepat'),
+    );
+    final back = SicepatExportRecord.fromJson(rec.toJson());
+    expect(back.rowCount, 1);
+    expect(back.rows.first.resi, 'SC123');
+    expect(back.fileName, 'reject-sicepat-2026-10-03.xlsx');
+  });
+}
+
+ScanSessionData _spasiSession() {
+  return buildSession(
+    fileName: 'spasi.xlsx',
+    table: ParsedTable(
+      columns: ['TO NUMBER', 'KG', 'kelompok'],
+      rows: [
+        {'TO NUMBER': 'TO1', 'KG': '2.5', 'kelompok': 'CGK'},
+        {'TO NUMBER': 'TO2', 'KG': '1.2', 'kelompok': 'CGK'},
+        {'TO NUMBER': 'TO3', 'KG': '3', 'kelompok': 'CGK'},
+        {'TO NUMBER': 'TO4', 'KG': '4', 'kelompok': 'CGK'},
+        {'TO NUMBER': 'TO5', 'KG': '1', 'kelompok': 'CGK'},
+        {'TO NUMBER': 'TO6', 'KG': '1', 'kelompok': 'CGK'},
+      ],
+    ),
+    primaryKey: 'TO NUMBER',
+    spasiInterval: 2,
+  );
+}
+
+RejectData _sampleReject() {
+  final data = RejectData();
+  data.trips.addAll([
+    RejectTrip(id: 't1', courierType: 'anteraja', date: '2026-10-02', slot: 1, title: 'REJECT 1'),
+    RejectTrip(id: 't2', courierType: 'sicepat', date: '2026-10-01', title: 'REJECT SC'),
+  ]);
+  data.smus.add(RejectSmu(id: 's1', tripId: 't1', destination: 'CGK', smuNumber: '888-1'));
+  data.tos.add(RejectTo(id: 'to1', smuId: 's1', toNumber: 'TO1'));
+  data.packages.addAll([
+    RejectPackage(
+      id: 'p1',
+      toId: 'to1',
+      tripId: 't1',
+      destination: 'CGK',
+      resiNumber: 'RESI1',
+      pcs: 1,
+      description: 'AEROSOL',
+      reason: 'AEROSOL',
+      status: 'sedang diproses',
+      officer: 'Budi',
+      createdDate: '2026-10-02',
+    ),
+    RejectPackage(
+      id: 'p2',
+      toId: 'to1',
+      tripId: 't1',
+      destination: 'CGK',
+      resiNumber: 'RESI2',
+      pcs: 2,
+      description: '',
+      status: 'sudah dikembalikan',
+      createdDate: '2026-10-02',
+    ),
+    RejectPackage(
+      id: 'p3',
+      tripId: 't2',
+      destination: 'BTH',
+      resiNumber: 'SC123',
+      pcs: 1,
+      description: 'RUSAK',
+      reason: 'RUSAK',
+      status: 'dikirim ulang',
+      officer: 'Siti',
+      note: 'cepat',
+      createdDate: '2026-10-01',
+    ),
+  ]);
+  return data;
+}
+
+/// Baris-baris sheet pertama file .xlsx hasil export (string per sel).
+/// Pustaka excel menyisakan sheet kosong 'Sheet1' di file hasil export —
+/// pilih sheet yang benar-benar berisi baris.
+List<List<String>> _exportRows(Uint8List bytes) {
+  final excel = Excel.decodeBytes(bytes);
+  final sheet = excel.tables.values.firstWhere(
+    (s) => s.rows.isNotEmpty,
+    orElse: () => excel.tables.values.first,
+  );
+  return sheet.rows
+      .map((r) => r.map((c) => c == null ? '' : cellString(c.value)).toList())
+      .toList();
+}
+
+/// Isi xl/worksheets/sheet1.xml dari sebuah file .xlsx (sebagai string).
+String _sheetOf(Uint8List bytes) {
+  final archive = ZipDecoder().decodeBytes(bytes);
+  final file = archive.files.firstWhere((f) => f.name == 'xl/worksheets/sheet1.xml');
+  return utf8.decode(file.content as List<int>);
 }
 
 /// Ganti isi satu entry di dalam zip .xlsx, kembalikan byte file baru.
@@ -362,4 +691,3 @@ String _stylesOf(Uint8List bytes) {
   final file = archive.files.firstWhere((f) => f.name == 'xl/styles.xml');
   return utf8.decode(file.content as List<int>);
 }
-
