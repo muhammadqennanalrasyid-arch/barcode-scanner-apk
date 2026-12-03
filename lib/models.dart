@@ -398,7 +398,6 @@ Map<String, double> weightPerTargetGroup(ScanSessionData session) {
 double parseWeight(String raw) {
   final cleaned = raw.trim().replaceAll(',', '.').replaceAll(RegExp(r'[^0-9.\-]'), '');
   return double.tryParse(cleaned) ?? 0;
-
 }
 
 /// Total KG per kelompok (untuk baris pemisah ekspor).
