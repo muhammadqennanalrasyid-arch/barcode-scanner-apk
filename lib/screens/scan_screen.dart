@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:provider/provider.dart';
@@ -15,8 +17,17 @@ class ScanScreen extends StatefulWidget {
 }
 
 class _ScanScreenState extends State<ScanScreen> {
-  MobileScannerController? _controller;
+  /// Controller dibuat SEKALI seumur layar, dengan autoStart: false.
+  /// Penyebab bug kamera v1.0.2: controller dibuat dengan autoStart default
+  /// (true) sehingga widget MobileScanner langsung memanggil start() sendiri
+  /// saat dibangun, lalu _startCamera() memanggil start() lagi selagi
+  /// controller masih initializing -> MobileScannerException
+  /// (controllerInitializing). Dengan autoStart: false, start() hanya
+  /// dipanggil SATU kali dari _startCamera() dengan guard _starting.
+  late final MobileScannerController _controller;
   bool _scanning = false;
+  bool _starting = false;
+  bool _stopRequested = false;
   bool _processing = false;
   String _lastCode = '';
   DateTime _lastCodeAt = DateTime.fromMillisecondsSinceEpoch(0);
@@ -24,33 +35,80 @@ class _ScanScreenState extends State<ScanScreen> {
   final List<MatchResult> _recent = [];
 
   @override
+  void initState() {
+    super.initState();
+    _controller = MobileScannerController(
+      autoStart: false,
+      detectionSpeed: DetectionSpeed.noDuplicates,
+      facing: CameraFacing.back,
+    );
+  }
+
+  @override
   void dispose() {
-    _controller?.dispose();
+    // Controller menangani sendiri start yang masih berjalan (pending start
+    // melepas sesi kamera saat dispose), jadi aman dipanggil tanpa await.
+    unawaited(_controller.dispose());
     _manualController.dispose();
     super.dispose();
   }
 
   Future<void> _startCamera() async {
-    final controller = MobileScannerController(
-      detectionSpeed: DetectionSpeed.noDuplicates,
-      facing: CameraFacing.back,
-    );
-    setState(() {
-      _controller = controller;
-      _scanning = true;
-    });
+    if (_starting) return; // start sudah berjalan, jangan panggil lagi
+    if (_controller.value.isRunning) {
+      if (mounted) setState(() => _scanning = true);
+      return;
+    }
+    if (_controller.value.isStarting) return;
+    _starting = true;
+    _stopRequested = false;
+    if (mounted) setState(() => _scanning = true);
     try {
-      await controller.start();
+      // Satu-satunya pemanggilan start(): widget MobileScanner tidak
+      // memanggilnya sendiri karena autoStart: false.
+      await _controller.start();
+    } on MobileScannerException catch (e) {
+      if (!mounted) return;
+      if (e.errorCode == MobileScannerErrorCode.permissionDenied) {
+        showSnack(
+          context,
+          'Izin kamera ditolak. Aktifkan izin Kamera untuk aplikasi ini di '
+          'Pengaturan HP, lalu tekan Mulai Scan lagi.',
+          error: true,
+        );
+      } else {
+        showSnack(
+          context,
+          'Kamera tidak bisa dibuka: ${e.errorDetails?.message ?? e}',
+          error: true,
+        );
+      }
     } catch (e) {
       if (!mounted) return;
-      setState(() => _scanning = false);
       showSnack(context, 'Kamera tidak bisa dibuka: $e', error: true);
+    } finally {
+      _starting = false;
+      if (_stopRequested) {
+        // Pengguna menekan Hentikan selagi start berjalan.
+        _stopRequested = false;
+        await _stopCamera();
+      } else if (mounted) {
+        setState(() => _scanning = _controller.value.isRunning);
+      }
     }
   }
 
   Future<void> _stopCamera() async {
+    if (_starting) {
+      // Start masih berjalan: jangan panggil stop() sekarang (bisa bentrok
+      // dengan start yang sedang memegang sesi kamera); minta berhenti
+      // begitu start selesai.
+      _stopRequested = true;
+      if (mounted) setState(() => _scanning = false);
+      return;
+    }
     try {
-      await _controller?.stop();
+      await _controller.stop();
     } catch (_) {}
     if (mounted) setState(() => _scanning = false);
   }
@@ -108,7 +166,13 @@ class _ScanScreenState extends State<ScanScreen> {
               ),
             )
           else ...[
-            _CounterCard(session: session),
+            _CounterCard(session: session, targetGroup: state.targetGroup),
+            const SizedBox(height: 12),
+            _TargetGroupCard(
+              groups: targetGroups(session),
+              selected: state.targetGroup,
+              onChanged: state.setTargetGroup,
+            ),
             const SizedBox(height: 12),
             _CameraBox(
               scanning: _scanning,
@@ -192,12 +256,20 @@ class _ScanScreenState extends State<ScanScreen> {
 }
 
 class _CounterCard extends StatelessWidget {
-  const _CounterCard({required this.session});
+  const _CounterCard({required this.session, required this.targetGroup});
 
   final ScanSessionData session;
 
+  /// Grup target yang dipilih (null = Semua Grup). Counter menampilkan
+  /// progres HANYA dalam grup target itu.
+  final String? targetGroup;
+
   @override
   Widget build(BuildContext context) {
+    final items = itemsInTargetGroup(session, targetGroup);
+    final total = items.length;
+    final scanned = items.where((e) => e.scanned).length;
+    final progress = total == 0 ? 0.0 : scanned / total;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -208,22 +280,92 @@ class _CounterCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    '${session.scannedCount} dari ${session.total} data',
+                    '$scanned dari $total data',
                     style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: kNavy),
                   ),
                   const SizedBox(height: 4),
                   LinearProgressIndicator(
-                    value: session.progress,
+                    value: progress,
                     backgroundColor: Colors.grey.shade300,
                     color: kGreen,
                     minHeight: 8,
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    '${(session.progress * 100).toStringAsFixed(0)}% selesai • ${session.fileName}',
+                    '${(progress * 100).toStringAsFixed(0)}% selesai • ${session.fileName}'
+                    '${targetGroup == null ? '' : ' • Grup $targetGroup'}',
                     style: const TextStyle(fontSize: 12, color: Colors.black54),
                   ),
                 ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Dropdown "Pilih Group Target" di atas kotak kamera (seperti web).
+/// "Semua Grup" (default) + daftar nilai target unik terurut; bila satu
+/// target dipilih, pencocokan (kamera & manual) hanya berlaku untuk item
+/// di grup itu (lihat AppState.targetGroup + matchCode).
+class _TargetGroupCard extends StatelessWidget {
+  const _TargetGroupCard({
+    required this.groups,
+    required this.selected,
+    required this.onChanged,
+  });
+
+  final List<String> groups;
+  final String? selected;
+  final ValueChanged<String?> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      color: const Color(0xFFFFF8E1),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Row(
+              children: [
+                Icon(Icons.layers, color: kOrange),
+                SizedBox(width: 8),
+                Text(
+                  'Pilih Group Target',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: kNavy),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            // DropdownButton biasa (bukan FormField): nilai `value`-nya
+            // reaktif terhadap perubahan state (mis. reset saat upload baru),
+            // sedangkan DropdownButtonFormField.value sudah deprecated dan
+            // initialValue-nya tidak ikut berubah bila state berubah.
+            Container(
+              decoration: BoxDecoration(
+                color: Colors.white,
+                border: Border.all(color: Colors.grey.shade400),
+                borderRadius: BorderRadius.circular(4),
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: DropdownButton<String?>(
+                value: selected,
+                isExpanded: true,
+                underline: const SizedBox.shrink(),
+                items: [
+                  const DropdownMenuItem<String?>(
+                    value: null,
+                    child: Text('Semua Grup'),
+                  ),
+                  ...groups.map(
+                    (g) => DropdownMenuItem<String?>(value: g, child: Text(g)),
+                  ),
+                ],
+                onChanged: onChanged,
               ),
             ),
           ],
@@ -243,7 +385,7 @@ class _CameraBox extends StatelessWidget {
   });
 
   final bool scanning;
-  final MobileScannerController? controller;
+  final MobileScannerController controller;
   final void Function(String code) onDetect;
   final VoidCallback onStart;
   final VoidCallback onStop;
@@ -267,7 +409,7 @@ class _CameraBox extends StatelessWidget {
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    if (scanning && controller != null)
+                    if (scanning)
                       MobileScanner(
                         controller: controller,
                         onDetect: (capture) {

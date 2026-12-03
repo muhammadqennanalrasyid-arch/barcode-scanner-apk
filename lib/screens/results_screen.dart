@@ -21,6 +21,9 @@ class _ResultsScreenState extends State<ResultsScreen> {
   _Filter _filter = _Filter.semua;
   String _query = '';
 
+  /// Filter kelompok dari kartu ringkasan (null = semua kelompok).
+  String? _groupFilter;
+
   @override
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
@@ -39,7 +42,17 @@ class _ResultsScreenState extends State<ResultsScreen> {
     }
 
     final latest = session.latestScanned;
+    final summaries = groupSummaries(session);
+    // Filter kelompok yang dipilih bisa basi bila sesi berganti (upload
+    // baru): abaikan bila nama kelompoknya tidak ada di sesi ini.
+    final activeGroup = _groupFilter != null &&
+            summaries.any((g) => g.group == _groupFilter)
+        ? _groupFilter
+        : null;
     var items = session.items;
+    if (activeGroup != null) {
+      items = items.where((e) => targetGroupOf(e) == activeGroup).toList();
+    }
     if (_filter == _Filter.sudah) {
       items = items.where((e) => e.scanned).toList();
     } else if (_filter == _Filter.belum) {
@@ -103,6 +116,21 @@ class _ResultsScreenState extends State<ResultsScreen> {
               ),
             ),
           const SizedBox(height: 12),
+          const Text(
+            'Ringkasan kelompok',
+            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+          ),
+          const SizedBox(height: 6),
+          ...summaries.map(
+            (g) => _GroupSummaryCard(
+              summary: g,
+              selected: activeGroup == g.group,
+              onTap: () => setState(
+                () => _groupFilter = activeGroup == g.group ? null : g.group,
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
           Row(
             children: [
               Expanded(
@@ -152,6 +180,18 @@ class _ResultsScreenState extends State<ResultsScreen> {
               _chip('Belum Scan', _Filter.belum),
             ],
           ),
+          if (activeGroup != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: InputChip(
+                  label: Text('Kelompok: $activeGroup'),
+                  deleteIcon: const Icon(Icons.close, size: 18),
+                  onDeleted: () => setState(() => _groupFilter = null),
+                ),
+              ),
+            ),
           const SizedBox(height: 8),
           Text('${items.length} baris ditampilkan', style: const TextStyle(color: Colors.black54)),
           const SizedBox(height: 6),
@@ -226,5 +266,90 @@ class _ResultsScreenState extends State<ResultsScreen> {
   String _fmtKg(double v) {
     if (v == v.truncateToDouble()) return v.toInt().toString();
     return v.toStringAsFixed(1);
+  }
+}
+
+/// Satu kartu ringkasan kelompok: nama, jumlah data, total KG (2 desimal),
+/// jumlah sudah scan, pill status, dan progress bar. Ketuk = filter daftar
+/// ke kelompok itu saja (ketuk lagi untuk membersihkan).
+class _GroupSummaryCard extends StatelessWidget {
+  const _GroupSummaryCard({
+    required this.summary,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final GroupSummary summary;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = summary;
+    final pillColor =
+        s.isComplete ? kGreen : (s.isStarted ? Colors.blue : Colors.grey);
+    return Card(
+      color: selected ? const Color(0xFFFFF8E1) : Colors.white,
+      shape: selected
+          ? RoundedRectangleBorder(
+              side: const BorderSide(color: kYellow, width: 2),
+              borderRadius: BorderRadius.circular(12),
+            )
+          : null,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(12),
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      s.group.isEmpty ? 'Tanpa Kelompok' : s.group,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 15,
+                      ),
+                    ),
+                  ),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: pillColor,
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Text(
+                      s.statusLabel,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                '${s.total} data • ${s.scanned} sudah scan • '
+                '${s.totalWeight.toStringAsFixed(2)} KG',
+                style: const TextStyle(color: Colors.black54),
+              ),
+              const SizedBox(height: 6),
+              LinearProgressIndicator(
+                value: s.progress,
+                backgroundColor: Colors.grey.shade300,
+                color: kGreen,
+                minHeight: 6,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
