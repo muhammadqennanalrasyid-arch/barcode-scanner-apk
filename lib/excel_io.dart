@@ -115,11 +115,11 @@ Uint8List _normalizeXlsxTargets(Uint8List bytes) {
 String _sanitizeStylesXml(String xml) {
   try {
     final blockMatch =
-        RegExp(r'<numFmts\\b[^>]*>.*?</numFmts>', dotAll: true).firstMatch(xml);
+        RegExp(r'<numFmts\b[^>]*>.*?</numFmts>', dotAll: true).firstMatch(xml);
     if (blockMatch == null) return xml; // tidak ada blok / self-closing
     final block = blockMatch.group(0)!;
-    final entryRe = RegExp(r'<numFmt\\b[^>]*?(?:/>|>.*?</numFmt>)', dotAll: true);
-    final idRe = RegExp('numFmtId\\\\s*=\\\\s*["\\'](\\\\d+)["\\']');
+    final entryRe = RegExp(r'<numFmt\b[^>]*?(?:/>|>.*?</numFmt>)', dotAll: true);
+    final idRe = RegExp('numFmtId\\s*=\\s*["\'](\\d+)["\']');
     var kept = 0;
     final cleaned = block.replaceAllMapped(entryRe, (m) {
       final tag = m.group(0)!;
@@ -131,9 +131,9 @@ String _sanitizeStylesXml(String xml) {
     });
     if (kept == 0) return xml.replaceFirst(block, '');
     final withCount = cleaned.replaceFirstMapped(
-      RegExp(r'<numFmts\\b[^>]*>'),
+      RegExp(r'<numFmts\b[^>]*>'),
       (m) => m.group(0)!.replaceAllMapped(
-        RegExp('count\\\\s*=\\\\s*["\\']\\\\d+["\\']'),
+        RegExp('count\\s*=\\s*["\']\\d+["\']'),
         (_) => 'count="$kept"',
       ),
     );
@@ -192,7 +192,7 @@ Map<String, String> _rawNumericCells(Uint8List bytes) {
             .value;
     if (sheetXml.isEmpty) return {};
     final out = <String, String>{};
-    for (final cellMatch in RegExp(r'<c\\b[^>]*?(?:/>|>.*?</c>)', dotAll: true)
+    for (final cellMatch in RegExp(r'<c\b[^>]*?(?:/>|>.*?</c>)', dotAll: true)
         .allMatches(sheetXml)) {
       final tag = cellMatch.group(0)!;
       final ref = _attr(tag, 'r');
@@ -331,11 +331,11 @@ ParsedTable _parseXlsxManually(Uint8List bytes) {
 
   // 4) Baca baris/sel dari sheet XML.
   final grid = <List<String>>[];
-  for (final rowMatch in RegExp(r'<row\\b[^>]*>(.*?)</row>', dotAll: true)
+  for (final rowMatch in RegExp(r'<row\b[^>]*>(.*?)</row>', dotAll: true)
       .allMatches(sheetXml)) {
     final cells = <int, String>{};
     var maxCol = -1;
-    for (final cellMatch in RegExp(r'<c\\b[^>]*?(?:/>|>.*?</c>)', dotAll: true)
+    for (final cellMatch in RegExp(r'<c\b[^>]*?(?:/>|>.*?</c>)', dotAll: true)
         .allMatches(rowMatch.group(1)!)) {
       final tag = cellMatch.group(0)!;
       final col = _columnIndex(_attr(tag, 'r') ?? '');
@@ -359,12 +359,12 @@ String? _firstSheetPath(Map<String, String> parts) {
     final relsXml = parts['xl/_rels/workbook.xml.rels'];
     if (workbookXml == null || relsXml == null) return null;
     final sheetMatch = RegExp(
-      '<sheet\\\\b[^>]*?r:id\\\\s*=\\\\s*["\\']([^"\\']+)["\\']',
+      '<sheet\\b[^>]*?r:id\\s*=\\s*["\']([^"\']+)["\']',
     ).firstMatch(workbookXml);
     if (sheetMatch == null) return null;
     final rid = sheetMatch.group(1)!;
     final targets = <String, String>{};
-    for (final rel in RegExp(r'<Relationship\\b[^>]*?/>', dotAll: true)
+    for (final rel in RegExp(r'<Relationship\b[^>]*?/>', dotAll: true)
         .allMatches(relsXml)) {
       final tag = rel.group(0)!;
       final id = _attr(tag, 'Id');
@@ -387,19 +387,19 @@ Set<int> _dateStyleIndexes(String? stylesXml) {
   try {
     // numFmt custom: id -> formatCode (untuk deteksi format tanggal custom).
     final fmtCodes = <int, String>{};
-    for (final m in RegExp(r'<numFmt\\b[^>]*?/>', dotAll: true)
+    for (final m in RegExp(r'<numFmt\b[^>]*?/>', dotAll: true)
         .allMatches(stylesXml)) {
       final tag = m.group(0)!;
       final id = int.tryParse(_attr(tag, 'numFmtId') ?? '');
       final code = _attr(tag, 'formatCode');
       if (id != null && code != null) fmtCodes[id] = code;
     }
-    final cellXfs = RegExp(r'<cellXfs\\b[^>]*>(.*?)</cellXfs>', dotAll: true)
+    final cellXfs = RegExp(r'<cellXfs\b[^>]*>(.*?)</cellXfs>', dotAll: true)
         .firstMatch(stylesXml);
     if (cellXfs == null) return {};
     final result = <int>{};
     var idx = 0;
-    for (final m in RegExp(r'<xf\\b[^>]*?(?:/>|>.*?</xf>)', dotAll: true)
+    for (final m in RegExp(r'<xf\b[^>]*?(?:/>|>.*?</xf>)', dotAll: true)
         .allMatches(cellXfs.group(1)!)) {
       final id = int.tryParse(_attr(m.group(0)!, 'numFmtId') ?? '');
       if (id != null && _isDateNumFmt(id, fmtCodes)) result.add(idx);
@@ -425,7 +425,7 @@ bool _isDateNumFmt(int id, Map<int, String> fmtCodes) {
   if (code == null) return false;
   final stripped = code
       .replaceAll(RegExp(r'"[^"]*"'), '')
-      .replaceAll(RegExp(r'\\[[^\\]]*\\]'), '')
+      .replaceAll(RegExp(r'\[[^\]]*\]'), '');
       .toLowerCase();
   return stripped.contains('y') ||
       stripped.contains('m') ||
@@ -474,7 +474,7 @@ String _manualCellValue(
       // Angka bulat yang ditulis '46093.0' oleh WPS: tampilkan '46093'
       // seperti pustaka (cellString). Hanya '.0' persis di akhir yang
       // dipotong, jadi '2.500' dan '1.20' tetap utuh.
-      if (RegExp(r'^-?\\d+\\.0$').hasMatch(v)) return v.substring(0, v.length - 2);
+      if (RegExp(r'^-?\d+\.0$').hasMatch(v)) return v.substring(0, v.length - 2);
       return v;
   }
 }
@@ -515,7 +515,7 @@ int _columnIndex(String ref) {
 
 /// Nilai atribut XML (kutip ganda atau tunggal), atau null bila tak ada.
 String? _attr(String tag, String name) {
-  final m = RegExp('$name\\\\s*=\\\\s*["\\']([^"\\']*)["\\']').firstMatch(tag);
+  final m = RegExp('$name\\s*=\\s*["\']([^"\']*)["\']').firstMatch(tag);
   return m?.group(1);
 }
 
@@ -528,7 +528,7 @@ String _xmlUnescape(String s) {
       .replaceAll('&quot;', '"')
       .replaceAll('&apos;', "'")
       .replaceAll('&amp;', '&');
-  out = out.replaceAllMapped(RegExp(r'&#(\\d+);'), (m) {
+  out = out.replaceAllMapped(RegExp(r'&#(\d+);'), (m) {
     final code = int.tryParse(m.group(1)!);
     return code == null ? m.group(0)! : String.fromCharCode(code);
   });
@@ -573,10 +573,10 @@ ParsedTable _tableFromGrid(List<List<String>> grid) {
 
 /// Parse file .csv (pemisah koma atau titik-koma, otomatis dideteksi).
 ParsedTable parseCsv(String text) {
-  final clean = text.replaceAll('\\r\\n', '\\n').replaceAll('\\r', '\\n');
-  final firstLine = clean.split('\\n').firstWhere((l) => l.trim().isNotEmpty, orElse: () => '');
+  final clean = text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+  final firstLine = clean.split('\n').firstWhere((l) => l.trim().isNotEmpty, orElse: () => '');
   final delimiter = firstLine.split(';').length > firstLine.split(',').length ? ';' : ',';
-  final converter = CsvToListConverter(fieldDelimiter: delimiter, eol: '\\n');
+  final converter = CsvToListConverter(fieldDelimiter: delimiter, eol: '\n');
   final parsed = converter.convert(clean);
   final nonEmpty = parsed.where((r) => r.any((c) => c.toString().trim().isNotEmpty)).toList();
   if (nonEmpty.isEmpty) {
