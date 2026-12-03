@@ -33,7 +33,7 @@ class _ResultsScreenState extends State<ResultsScreen> {
         child: Padding(
           padding: EdgeInsets.all(24),
           child: Text(
-            'Belum Ada Hasil Scan\\n\\nUpload data dulu di tab Upload, lalu scan di tab Scan.',
+            'Belum Ada Hasil Scan\n\nUpload data dulu di tab Upload, lalu scan di tab Scan.',
             textAlign: TextAlign.center,
             style: TextStyle(fontSize: 16, color: Colors.black54),
           ),
