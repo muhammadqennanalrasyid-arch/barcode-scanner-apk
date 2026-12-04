@@ -364,6 +364,13 @@ void main() {
     );
     final rows = _exportRows(exportResultsXlsx(session));
     expect(rows[1][4], '2.500');
+  
+  });
+  
+  test('export hasil xlsx: hanya 1 sheet bernama Hasil Scan (4 Des 2026)', () {
+    final decoded = Excel.decodeBytes(exportResultsXlsx(_spasiSession()));
+    expect(decoded.tables.keys.length, 1);
+    expect(decoded.tables.keys.single, 'Hasil Scan');
   });
 
   test('spasi: 1 baris kosong membawa jumlah KG kelompoknya (perintah 2, diubah 4 Des 2026)', () {
@@ -838,6 +845,13 @@ void main() {
     expect(exportRejectXlsx(rejectExportRows(d)).isNotEmpty, isTrue);
     final plain = _exportRows(exportRejectXlsx(rejectExportRows(d)));
     expect(plain.first.first, 'Tanggal');
+    });
+  
+  test('export reject xlsx: hanya 1 sheet bernama Reject (4 Des 2026)', () {
+    final decoded =
+      Excel.decodeBytes(exportRejectXlsx(rejectExportRows(_sampleReject())));
+    expect(decoded.tables.keys.length, 1);
+    expect(decoded.tables.keys.single, 'Reject');
   });
 
   test('duplikat resi reject ditolak di TO/trip yang sama (perintah 4)', () {
@@ -933,8 +947,8 @@ RejectData _sampleReject() {
 }
 
 /// Baris-baris sheet pertama file .xlsx hasil export (string per sel).
-/// Pustaka excel menyisakan sheet kosong 'Sheet1' di file hasil export —
-/// pilih sheet yang benar-benar berisi baris.
+/// File export kini hanya berisi 1 sheet (sheet kosong bawaan 'Sheet1'
+/// diganti namanya saat export) — ambil sheet pertama yang berisi baris.
 List<List<String>> _exportRows(Uint8List bytes) {
   final excel = Excel.decodeBytes(bytes);
   final sheet = excel.tables.values.firstWhere(
