@@ -363,7 +363,7 @@ void main() {
       secondaryKey: 'LT Number',
     );
     final rows = _exportRows(exportResultsXlsx(session));
-    expect(rows[1][4] '2.500');
+    expect(rows[1][4], '2.500');
   });
   
   test('export hasil xlsx: hanya 1 sheet bernama Hasil Scan (4 Des 2026)', () {
