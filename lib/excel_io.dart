@@ -738,8 +738,12 @@ List<List<String>> exportResultsRows(ScanSessionData session) {
 }
 
 /// Ekspor hasil scan ke .xlsx (layout lihat [exportResultsRows]).
+/// Hanya 1 sheet: createExcel() menyisakan sheet kosong 'Sheet1',
+/// jadi sheet bawaan itu diganti namanya menjadi 'Hasil Scan'
+/// (perintah 4 Des 2026: hasil export hanya 1 sheet saja).
 Uint8List exportResultsXlsx(ScanSessionData session) {
   final excel = Excel.createExcel();
+  excel.rename('Sheet1', 'Hasil Scan');
   final sheet = excel['Hasil Scan'];
   for (final row in exportResultsRows(session)) {
     sheet.appendRow(row.map((v) => TextCellValue(v)).toList());
@@ -766,11 +770,14 @@ List<String> rejectExportHeaders({bool includeExportDate = false}) => [
 
 /// Ekspor data reject ke .xlsx (perintah 4). Bila [exportDate] diisi,
 /// kolom "Tanggal Export" ditambahkan di paling kiri (perintah 5).
+/// Hanya 1 sheet: sheet kosong bawaan 'Sheet1' diganti namanya menjadi
+/// 'Reject' (perintah 4 Des 2026: hasil export hanya 1 sheet saja).
 Uint8List exportRejectXlsx(
   List<RejectExportRow> rows, {
   String exportDate = '',
 }) {
   final excel = Excel.createExcel();
+  excel.rename('Sheet1', 'Reject');
   final sheet = excel['Reject'];
   final includeDate = exportDate.isNotEmpty;
   sheet.appendRow(
